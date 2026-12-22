@@ -10,19 +10,28 @@ extension Agent { func clearReply() { setReply("") } }
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let agent = Agent()
     private var aboutWatch: Task<Void, Never>?
+    let setup = Setup()
     var bar: BarController!, hotDown = 0.0, held = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
         bar = BarController(agent: agent)
         Doctor.watchForFreezes()
         let trouble = Doctor.checkLastRun()
-        Dock.watch(); menu(); hotkey(); agent.start(); watchUser()
-        if !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() { permissions() }
+        Dock.watch(); menu(); hotkey(); watchUser()
+        agent.needsSetup = { [weak self] in self?.permissions() }
+        setup.claudeReady = { [weak self] in if let a = self?.agent, [.starting, .problem].contains(a.state) { a.start() } }
+        setup.finished = { [weak self] in
+            guard let self else { return }
+            self.bar.held = false; self.bar.open()
+            if self.agent.state == .idle, self.agent.reply.isEmpty { self.agent.setReply("You’re all set. Tell me what to do, or try “What’s on my screen?”") }
+        }
+        let fresh = Setup.needed && (Setup.pretend || CommandLine.arguments.contains("--setup") || !CommandLine.arguments.contains("--stdin"))
+        if fresh { permissions() } else { agent.start() }
         if let trouble { agent.setReply(trouble + " Right-click the Dock icon > Last problem to see what happened.") }
         if CommandLine.arguments.contains("--stdin") { readStdin() }
-        Log.write("launched", ["version": "0.21"])
+        Log.write("launched", ["version": "0.22"])
         // Opened by hand: show it is here.
-        if !Log.echo { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in Dock.giveBack { self?.bar.open() } } }
+        if !Log.echo, !fresh { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in Dock.giveBack { self?.bar.open() } } }
     }
 
     // MARK: Hotkey: tap ⌃Space for the bar, hold to talk
@@ -43,6 +52,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func hot(_ down: Bool) {
+        if setup.running { if down { setup.start() }; return }
         if down {
             hotDown = Eyes.now; held = false
             // Start listening right away so the first word is not cut off; a quick tap throws it out.
@@ -82,6 +92,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Click on the Dock icon. The app that was in front stays in front, since that is what the user wants help with.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         // `open` in Terminal and Finder arrive here as well, and should never send it home.
+        if setup.running { setup.start(); return false }
         let onIcon = Dock.spot().map { hypot($0.x - NSEvent.mouseLocation.x, $0.y - NSEvent.mouseLocation.y) < 70 } ?? false
         Dock.giveBack { [weak self] in onIcon ? self?.bar.tapIcon() : self?.bar.open() }; return false
     }
@@ -124,10 +135,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func problem() { if let u = Doctor.newest { NSWorkspace.shared.open([u], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: NSWorkspace.OpenConfiguration()) } }
     @objc func quit() { Doctor.leaving("its menu"); NSApp.terminate(nil) }
     @objc func permissions() {
-        CGRequestScreenCaptureAccess()
-        AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
-        let missing = [CGPreflightScreenCaptureAccess() ? nil : "Screen Recording", AXIsProcessTrusted() ? nil : "Accessibility"].compactMap { $0 }
-        agent.setReply(missing.isEmpty ? "All permissions are on." : "Turn on \(missing.joined(separator: " and ")) for Paraglide in System Settings > Privacy & Security, then reopen Paraglide.")
+        // Asked for from the menu with everything on: just say so.
+        if !Setup.needed, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized { bar.open(); return agent.setReply("Everything is on: clicking and typing, the microphone, and seeing the screen.") }
+        if !Setup.needed { UserDefaults.standard.set(false, forKey: "voiceSkipped") }
+        bar.goHome(); bar.held = true; setup.start()
     }
 
     func applicationWillTerminate(_ n: Notification) {
@@ -153,6 +164,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     case "!stick": self.agent.stick = true
                     case "!clear": self.agent.forget()
                     case "!key": self.bar.open()
+                    case "!setup": Log.write("where", self.setup.facts)
+                    case "!act": self.setup.act()
+                    case _ where l.hasPrefix("!grant "): self.setup.grant(String(l.dropFirst(7)))
                     case "!next": self.agent.doNext()
                     case "!demo": self.agent.demo()
                     case "!x": self.bar.close()
@@ -180,6 +194,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
+// A fresh copy, asked only whether it may see the screen. See `Probe`.
+if CommandLine.arguments.contains(Probe.flag) { exit(CGPreflightScreenCaptureAccess() ? 10 : 11) }
+if let i = CommandLine.arguments.firstIndex(of: "--setup-sheet") { MainActor.assumeIsolated { setupSheet(to: CommandLine.arguments[i + 1]) }; exit(0) }
 if let i = CommandLine.arguments.firstIndex(of: "--iconset") { MainActor.assumeIsolated { AppIcon.iconset(to: CommandLine.arguments[i + 1]) }; exit(0) }
 if let i = CommandLine.arguments.firstIndex(of: "--sheet") { MainActor.assumeIsolated { gliderSheet(to: CommandLine.arguments[i + 1]) }; exit(0) }
 Doctor.start()

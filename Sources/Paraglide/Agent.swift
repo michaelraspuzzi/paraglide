@@ -84,6 +84,9 @@ final class Agent: ObservableObject {
 
     private static let maxShots = CommandLine.arguments.firstIndex(of: "--rotate-after").flatMap { Int(CommandLine.arguments[$0 + 1]) } ?? 40
 
+    /// A permission is missing: setup comes back.
+    var needsSetup: () -> Void = {}
+
     // MARK: Start and sessions
 
     func start() {
@@ -93,6 +96,7 @@ final class Agent: ObservableObject {
         voice.names = { [weak self] in self?.namesToHear() ?? [] }
         voice.onLevel = { [weak self] in self?.level = $0 }
         voice.onProblem = { [weak self] in Log.write("problem", ["voice": $0]); self?.reply = $0 }
+        brain?.close()
         do { brain = try fresh(); state = .idle } catch { Log.write("problem", ["why": error.localizedDescription]); state = .problem; reply = error.localizedDescription; return }
         refillSpare()
         voice.prepare()
@@ -445,7 +449,7 @@ final class Agent: ObservableObject {
         var message = first, results = unreported, asked = t0, stalls = 0, lastSignature = "", failures = 0
         unreported = []
         do {
-            guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { throw Oops("Paraglide needs Screen Recording and Accessibility. Right-click its Dock icon > Permissions.") }
+            guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { needsSetup(); throw Oops("Finish setup first, then ask again.") }
             try await eyes.start()
             for n in 1...150 {
                 try Task.checkCancellation()

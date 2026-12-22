@@ -86,3 +86,13 @@ import Foundation
     #expect(n.contains("Nina")); #expect(n.contains("Priya Shah")); #expect(n.contains("LinkedIn")); #expect(!n.contains("The")); #expect(!n.contains("Reply"))
     #expect(Spoken.differ("send it to Neena", "send it to Nina")); #expect(!Spoken.differ("Send it.", "send it")); #expect(!Spoken.differ("send it", ""))
 }
+
+@Test func setupGoesOneStepAtATime() {
+    var s = SetupState(), seen = [s.next]
+    for g in ["claude", "hands", "skip", "sight", "live"] { s.grant(g); seen.append(s.next) }
+    #expect(seen == [.claude, .hands, .voice, .sight, .restart, .done])
+    // Coming back after a restart with everything on: nothing to do.
+    var back = SetupState(); ["claude", "hands", "voice", "live"].forEach { back.grant($0) }; #expect(back.next == .done)
+    // An update that lost only Accessibility asks only for that.
+    var lost = back; lost.hands = false; #expect(lost.next == .hands)
+}

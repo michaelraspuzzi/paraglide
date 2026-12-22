@@ -17,6 +17,8 @@ final class BarHost: NSHostingView<BarView> { override func acceptsFirstMouse(fo
 final class BarController: NSObject, NSWindowDelegate {
     let panel: BarPanel, agent: Agent, model = BarModel()
     private let flight = Flight()
+    /// Stays away while setup is on screen.
+    var held = false
     private var out = false, through = false, tuck: Task<Void, Never>?, watch: [Any] = []
     /// Where the Dock icon is, and how to empty or fill it.
     var icon: () -> NSPoint? = { nil }, setHome: (Bool) -> Void = { _ in }
@@ -76,7 +78,7 @@ final class BarController: NSObject, NSWindowDelegate {
 
     /// The bar can take keys from the first frame; the flight is only for the eyes.
     func reveal() {
-        guard !out else { return }
+        guard !out, !held else { return }
         out = true; place()
         model.landed = false; model.unfurled = false
         panel.alphaValue = 1; panel.orderFrontRegardless(); setHome(false); tellGate()
@@ -141,6 +143,7 @@ final class BarController: NSObject, NSWindowDelegate {
     var isOpen: Bool { panel.isKeyWindow }
     func toggle() { isOpen ? dismiss() : open() }
     func open() {
+        guard !held else { return }
         reveal()
         if let s = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }), !s.frame.contains(NSPoint(x: panel.frame.midX, y: panel.frame.midY)) { place() }
         panel.keyAllowed = true; panel.makeKeyAndOrderFront(nil); model.focused += 1; model.tucked = false; sync(); agent.getReady()

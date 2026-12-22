@@ -39,6 +39,8 @@ final class Gate: @unchecked Sendable {
     /// Needs Accessibility; false until it is granted.
     func start() -> Bool {
         if tap != nil { return true }
+        // Trying without it makes macOS put up its own pop-up, every time.
+        guard AXIsProcessTrusted() else { return false }
         let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
         // An active tap (it never touches the user's events) holds the event until we have looked, which gives the ordering.
         guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: types.reduce(0) { $0 | 1 << CGEventMask($1.rawValue) }, callback: { _, type, e, me in
