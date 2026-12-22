@@ -20,7 +20,7 @@ After a change to the code, `./update.sh` builds, swaps in the new version and o
 |---|---|
 | Open the bar | click the Dock icon, or tap ⌃Space (⌃⌥Space if another app already has it; the bar shows which). It stays until you close it, so the next request is one click away. Drag it wherever you like |
 | Close it | the ✕ on its corner, or click the Dock icon again. The ✕ also stops a running task |
-| Talk | hold the same keys, let go to send. Or click the mic for hands-free |
+| Talk | hold the same keys, let go to send. Or click the mic for hands-free: it waits while you think, and takes it from there about 1.5 seconds after you finish |
 | Change its mind mid-task | just type or talk. Hands wait while you do, then it re-plans |
 | Work alongside it | Claude has a pointer of its own, so move your mouse freely. Click, type or scroll and it gives way at once ("Your turn"), then carries on by itself 2 seconds after your last click or key (4, then 8 seconds if you step in again soon). To keep it waiting, press pause; that one waits for ▶. Turn this off with **Carry on after I step in** in the Dock menu |
 | Stop | Esc, or say "stop" |
@@ -48,7 +48,7 @@ Right-click the Dock icon for the model, spoken replies, plan usage, Clear histo
 - **Sessions** (`Agent.swift`): a second Claude process is always warm. When the first fills up with screenshots, the spare takes over with a short written log. The log is `~/Library/Application Support/Paraglide/journal.json` and is used for 12 hours.
 - **Glider** (`Glider.swift`): the mark, the app icon and the dive, all drawn in code. `--sheet out.png` renders the icon and the dive frame by frame. After changing the icon, run `.build/release/Paraglide --iconset /tmp/AppIcon.iconset && iconutil -c icns /tmp/AppIcon.iconset -o Resources/AppIcon.icns`.
 - **Bar** (`Bar.swift`): Liquid Glass with a thin clear frost, because macOS darkens the glass when the window is not in front. Only the glass takes clicks; the space around it belongs to the app below.
-- **Voice** (`Voice.swift`): Apple's on-device recognition. Audio stays on the Mac.
+- **Voice** (`Voice.swift`, `Spoken.swift`): two of Apple's on-device recognizers hear the same sound. One is good with everyday words; the other is given the names in your About me, recent requests and open apps. Where they disagree, Claude gets both and settles it with what is on screen, in the same message as the request, so it costs no extra call. In hands-free, a request ends with real quiet, longer when the sentence sounds unfinished. Audio stays on the Mac. Claude has no live voice API (December 2026), and Claude Code's own `/voice` works only inside Claude Code.
 - **Doctor** (`Doctor.swift`): see below.
 
 ## When something goes wrong

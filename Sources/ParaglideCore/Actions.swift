@@ -246,7 +246,7 @@ public enum Reflex: Equatable, Sendable {
     public static func match(_ raw: String) -> Reflex? {
         let t = raw.lowercased().trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
         switch t {
-        case "stop", "cancel", "halt", "stop it", "stop stop", "never mind", "nevermind": return .stop
+        case "stop", "cancel", "halt", "stop it", "stop stop", "stop please", "please stop", "let's stop", "stop that", "stop now", "never mind", "nevermind": return .stop
         case "keep going", "continue", "resume", "go on", "carry on": return .resume
         case "yes", "yeah", "yep", "ok", "okay", "go ahead", "do it", "allow", "send it", "approve", "confirm": return .yes
         case "no", "nope", "don't", "do not": return .no
@@ -283,6 +283,8 @@ public struct Journal: Codable, Sendable {
         if entries.count > 240 { entries.removeFirst(entries.count - 240) }
     }
     public mutating func clear() { entries = [] }
+    /// Takes back the last line if it is from `who`.
+    public mutating func dropLast(_ who: String) { if let i = entries.lastIndex(where: { $0.who == who }), i >= entries.count - 3 { entries.remove(at: i) } }
     /// User words are always kept over action lines; the most recent actions are kept in full.
     public func brief(limit: Int = 60, now: Date = Date()) -> String {
         let recent = entries.filter { now.timeIntervalSince($0.at) < 12 * 3600 }

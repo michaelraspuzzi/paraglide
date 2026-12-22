@@ -20,7 +20,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() { permissions() }
         if let trouble { agent.setReply(trouble + " Right-click the Dock icon > Last problem to see what happened.") }
         if CommandLine.arguments.contains("--stdin") { readStdin() }
-        Log.write("launched", ["version": "0.20"])
+        Log.write("launched", ["version": "0.21"])
         // Opened by hand: show it is here.
         if !Log.echo { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in Dock.giveBack { self?.bar.open() } } }
     }
@@ -169,6 +169,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     case "!close": self.bar.dismiss()
                     case _ where l.hasPrefix("!hear "):
                         Task { let t0 = Eyes.now; let s = (try? await self.agent.voice.transcribe(file: URL(fileURLWithPath: String(l.dropFirst(6))))) ?? "?"; Log.write("transcript", ["text": s, "s": Eyes.now - t0]) }
+                    case _ where l.hasPrefix("!hands "): Task { _ = try? await self.agent.voice.transcribe(file: URL(fileURLWithPath: String(l.dropFirst(7))), hands: true) }
                     case _ where l.hasPrefix("!say "): Task { _ = try? await self.agent.voice.transcribe(file: URL(fileURLWithPath: String(l.dropFirst(5))), deliver: true) }
                     default: self.agent.submit(l)
                     }

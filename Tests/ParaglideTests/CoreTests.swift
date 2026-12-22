@@ -75,3 +75,14 @@ import Foundation
     for s in ["what does Dana want?", "is it done?", "tell me the total", "can you explain this", ""] { #expect(!Reflex.isJob(s), "\(s)") }
 }
 @Test func planAndNext() { #expect(ActionParser.parse("plan read it; fix it; reply") == .plan("read it; fix it; reply")); #expect(ActionParser.parse("next Send it") == .next("Send it")) }
+
+@Test func knowsWhenYouAreDone() {
+    #expect(Spoken.pause(after: "stop") < 0.6); #expect(Spoken.pause(after: "Open up messages") > 1.5)
+    #expect(Spoken.pause(after: "Open up messages and send a photo from") > 2); #expect(Spoken.pause(after: "Open up messages,") > 2)
+    #expect(Spoken.pause(after: "What does Dana want in this email?") < 1.5); #expect(Spoken.pause(after: "") > 2)
+}
+@Test func namesToListenFor() {
+    let n = Spoken.names(in: ["grab the photo and send it to Nina on Messages", "Reply to Priya Shah about LinkedIn. The post is fine."])
+    #expect(n.contains("Nina")); #expect(n.contains("Priya Shah")); #expect(n.contains("LinkedIn")); #expect(!n.contains("The")); #expect(!n.contains("Reply"))
+    #expect(Spoken.differ("send it to Neena", "send it to Nina")); #expect(!Spoken.differ("Send it.", "send it")); #expect(!Spoken.differ("send it", ""))
+}
