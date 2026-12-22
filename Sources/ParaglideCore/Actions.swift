@@ -6,6 +6,8 @@ public enum Action: Equatable, Sendable {
     case click(x: Double, y: Double, count: Int, right: Bool, label: String)
     case move(x: Double, y: Double, label: String)
     case drag(x1: Double, y1: Double, x2: Double, y2: Double)
+    /// One freehand line through all the points: x1, y1, x2, y2...
+    case stroke([Double])
     case scroll(x: Double, y: Double, dir: String, amount: Int)
     /// Text arrives in chunks while the model is still writing it.
     case type(String)
@@ -97,6 +99,10 @@ public struct ActionParser {
         case "drag":
             guard let a = n(0), let b = n(1), let c = n(2), let d = n(3) else { return .bad(line) }
             return .drag(x1: a, y1: b, x2: c, y2: d)
+        case "stroke":
+            let v = words.compactMap { Double($0) }
+            guard v.count == words.count, v.count >= 4, v.count % 2 == 0 else { return .bad(line) }
+            return .stroke(v)
         case "scroll":
             guard let x = n(0), let y = n(1), words.count > 2, ["up", "down", "left", "right"].contains(words[2].lowercased()) else { return .bad(line) }
             return .scroll(x: x, y: y, dir: words[2].lowercased(), amount: min(30, max(1, Int(n(3) ?? 5))))

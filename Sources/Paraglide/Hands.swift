@@ -75,6 +75,34 @@ final class Hands {
         }
     }
 
+    /// One freehand line through all the points, at a steady hand's speed.
+    func stroke(_ pts: [CGPoint]) async throws {
+        guard let a = pts.first else { return }
+        try await glide(to: a)
+        try await Gate.shared.steady(limit: 0.35)
+        try await borrow(a) {
+            holding = true; Gate.shared.set(dragging: true); cursor.press(true)
+            defer { Gate.shared.set(dragging: false); cursor.press(false) }
+            mouse(.leftMouseDown, a)
+            do {
+                try await Task.sleep(for: .milliseconds(40))
+                let legs = zip(pts, pts.dropFirst()).map { hypot($1.x - $0.x, $1.y - $0.y) }, total = max(1, legs.reduce(0, +))
+                let t0 = Eyes.now, d = max(0.2, min(0.9, total / 2200)); var i = 0, before = 0.0
+                while true {
+                    try Task.checkCancellation()
+                    let far = min(1, (Eyes.now - t0) / d) * total
+                    // Every corner is touched, however fast the hand is.
+                    while i < legs.count, before + legs[i] <= far { before += legs[i]; i += 1; mouse(.leftMouseDragged, pts[i]) }
+                    if i == legs.count { break }
+                    let e = (far - before) / legs[i], q = CGPoint(x: pts[i].x + (pts[i + 1].x - pts[i].x) * e, y: pts[i].y + (pts[i + 1].y - pts[i].y) * e)
+                    mouse(.leftMouseDragged, q); cursor.follow(q); try await Task.sleep(for: .milliseconds(6))
+                }
+                cursor.follow(pts[pts.count - 1]); try await Task.sleep(for: .milliseconds(40))
+            } catch { release(); throw error }
+            release()
+        }
+    }
+
     func release() { if holding { holding = false; mouse(.leftMouseUp, Self.pointer) } }
 
     func scroll(_ p: CGPoint, dir: String, amount: Int) async throws {

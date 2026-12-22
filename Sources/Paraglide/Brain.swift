@@ -82,7 +82,9 @@ final class Brain {
         isDead = true; onEvent = nil
         output.fileHandleForReading.readabilityHandler = nil
         errors.fileHandleForReading.readabilityHandler = nil
-        try? input.fileHandleForWriting.close()
+        // In line behind any write still queued: writing to a closed handle takes the whole app down.
+        let h = input.fileHandleForWriting
+        writer.async { try? h.close() }
         if process.isRunning { process.terminate() }
     }
 

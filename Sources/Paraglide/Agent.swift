@@ -58,6 +58,7 @@ final class Agent: ObservableObject {
     var stick = false
     /// Pages something has been written on during this task, where Reply or Post may send it.
     private var drafts: Set<String> = []
+    private var drawingOn: String?, lastKey = ""
 
     let voice = Voice(), mouth = Mouth(), cursor = CursorOverlay()
     private let eyes = Eyes()
@@ -348,7 +349,7 @@ final class Agent: ObservableObject {
         let wasTurn = turn != nil && early == nil
         if wasTurn || isWorking { stopRunner() }
         waiter?.cancel(); waiter = nil; if yours { reply = "" }; yours = false
-        if isNew { takes = []; plan = ""; planChecked = false; drafts = []; revived = 0 }
+        if isNew { takes = []; plan = ""; planChecked = false; drafts = []; drawingOn = nil; revived = 0 }
         next = ""; alive = Eyes.now; watchOver()
         releaseKeyboard?()
         state = .thinking; status = "Looking"; if isNew { reply = ""; allowedApps = [] }
@@ -392,7 +393,7 @@ final class Agent: ObservableObject {
             }
         }
     }
-    private static let patience = CommandLine.arguments.firstIndex(of: "--patience").flatMap { Double(CommandLine.arguments[$0 + 1]) } ?? 25
+    private static let patience = CommandLine.arguments.firstIndex(of: "--patience").flatMap { Double(CommandLine.arguments[$0 + 1]) } ?? 40
 
     private func finish(_ s: State, _ text: String, who: String = "Paraglide") {
         state = s; status = ""; reply = text; lastUsed = Date(); if s != .idle { next = "" }
@@ -445,7 +446,8 @@ final class Agent: ObservableObject {
                 state = .thinking
                 // Silence from the model, before or in the middle of an answer, never hangs the task.
                 var heardAt = Eyes.now, busy = false
-                let dog = Task { while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)); if !busy, Eyes.now - heardAt > 9 { line.yield(.died("no answer in 9 seconds")); return } } }
+                let limit = brain.model.contains("opus") ? 25.0 : 9     // Opus can take a while to start
+                let dog = Task { while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)); if !busy, Eyes.now - heardAt > limit { line.yield(.died("no answer in \(Int(limit)) seconds")); return } } }
                 defer { dog.cancel() }
                 var parser = ActionParser(), firstAt = 0.0, token = 0.0, end: (State, String)?, lines: [String] = [], stop = false, failure: String?, unchecked = false
                 results = []; typing = false
@@ -579,10 +581,19 @@ final class Agent: ObservableObject {
             return CGPoint(x: min(max(shot.bounds.minX + x * k, b.minX), b.maxX), y: min(max(shot.bounds.minY + y * k, b.minY), b.maxY))
         }
         func show(_ s: String) { state = .acting; status = s; cursor.caption(s); beatNow() }
+        /// Mouse down and up on the same control is a click, however it is drawn. Clicks are what get asked about, so it has to be one.
+        func presses(_ pts: [CGPoint]) async -> Bool {
+            guard let a = pts.first, let b = pts.last else { return false }
+            if pts.allSatisfy({ abs($0.x - a.x) < 4 && abs($0.y - a.y) < 4 }) { return true }
+            guard let h = await AX.hit(a), h.frame.contains(b) else { return false }
+            return AX.buttons.contains(h.role) || Risk.click(h.label) != nil
+        }
         /// Coordinates came from the last screenshot. After an earlier step they still hold if the screen is
         /// mostly the same, or if the control now under the point carries the name the model expects.
-        func stale(_ x: Double, _ y: Double, _ label: String) async throws -> Bool {
+        func stale(_ x: Double, _ y: Double, _ label: String, drawing: Bool = false) async throws -> Bool {
             if isFirst { return false }
+            // On a canvas, its own strokes are what changed the screen. Same page still in front: keep drawing.
+            if drawing, let f = drawingOn, f == page(await AX.context()) { return false }
             try await eyes.settle(react: 0.05, quiet: 0.04, limit: 0.2)
             let d = eyes.redrawn
             if d < 0.03 { return false }
@@ -644,7 +655,9 @@ final class Agent: ObservableObject {
         case .bad(let s): return ("not an action line: \(s.prefix(60))", true)
         case .move(let x, let y, let label): show(label); try await hands.glide(to: at(x, y)); hands.point(at: at(x, y)); return (nil, true)
         case .click(let x, let y, let count, let right, let label):
-            if try await stale(x, y, label) { return ("skipped click \(label): the screen changed first", false) }
+            // Picking up a color from the canvas in the middle of a drawing.
+            let picking = drawingOn != nil && ["i", "shift+s"].contains(lastKey)
+            if try await stale(x, y, label, drawing: picking) { return ("skipped click \(label): the screen changed first", false) }
             var p = at(x, y)
             show(label.isEmpty ? "Clicking" : label)
             async let hit = AX.hit(at(x, y))
@@ -680,10 +693,17 @@ final class Agent: ObservableObject {
                 try await Task.sleep(for: .milliseconds(40))
             }
         case .drag(let a, let b, let c, let d):
-            if try await stale(a, b, "") { return ("skipped drag: the screen changed first", false) }
+            if try await stale(a, b, "", drawing: true) { return ("skipped drag: the screen changed first", false) }
             show("Dragging"); guard await guardApp() else { return ("user did not allow this app", false) }
+            if await presses([at(a, b), at(c, d)]) { return ("that presses a button instead of dragging: use click", true) }
             if let h = await AX.hit(at(c, d)), h.label.lowercased() == "trash", !(await approved("Move this to the Trash?", "trash delete")) { return ("user said NO", false) }
-            try await hands.drag(at(a, b), at(c, d)); remember("did", "dragged"); return ("dragged", true)
+            try await hands.drag(at(a, b), at(c, d)); remember("did", "dragged"); drawingOn = page(await AX.context()); return ("dragged", true)
+        case .stroke(let v):
+            if try await stale(v[0], v[1], "", drawing: true) { return ("skipped stroke: the screen changed first", false) }
+            show("Drawing"); guard await guardApp() else { return ("user did not allow this app", false) }
+            let pts = stride(from: 0, to: v.count, by: 2).map { at(v[$0], v[$0 + 1]) }
+            if await presses(pts) { return ("that presses a button instead of drawing: use click", true) }
+            try await hands.stroke(pts); remember("did", "drew a line"); drawingOn = page(await AX.context()); return ("drew", true)
         case .scroll(let x, let y, let dir, let n): show("Scrolling \(dir)"); try await hands.scroll(at(x, y), dir: dir, amount: n); return (nil, true)
         case .type(let s):
             if !typing {
@@ -703,6 +723,7 @@ final class Agent: ObservableObject {
             if let why = Risk.key(k, bundle: front?.bundleIdentifier) { guard await approved("OK to \(why)?", why) else { return ("user said NO to \(why)", false) } }
             guard await guardApp() else { return ("user did not allow this app", false) }
             try Task.checkCancellation()
+            lastKey = k.lowercased()
             do { try await hands.key(k) } catch let e as Oops { return (e.localizedDescription, true) }
             remember("did", "pressed \(k)"); return ("pressed \(k)", true)
         case .open(let s):

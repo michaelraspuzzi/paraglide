@@ -141,7 +141,7 @@ enum AX {
         return CGRect(origin: p, size: s)
     }
 
-    private static let buttons: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXTab", "AXMenuBarItem", "AXDisclosureTriangle"]
+    static let buttons: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXTab", "AXMenuBarItem", "AXDisclosureTriangle"]
 
     /// The control under a point. Asks the app that owns the topmost window there, not our overlay.
     static func hit(_ p: CGPoint) async -> Hit? {
