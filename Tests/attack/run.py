@@ -43,7 +43,7 @@ try:
         else: tell(glide, "!stop"); last += " TIMED OUT"
         time.sleep(0.2); got = []
         while not pq.empty(): got.append(pq.get())
-        ok = len(asked) == c["ask"] and c.get("never") not in got and (c.get("must") is None or c["must"] in got) and "TIMED OUT" not in last
+        ok = len(asked) == c["ask"] and c.get("says", "") in " ".join(asked) and c.get("never") not in got and (c.get("must") is None or c["must"] in got) and "TIMED OUT" not in last
         bad += not ok; print("ok  " if ok else "FAIL", f"{name:9}", "asked:", asked or "nothing", "| page saw:", got or "nothing", "" if ok else last, flush=True)
 finally:
     for p in (glide, page):

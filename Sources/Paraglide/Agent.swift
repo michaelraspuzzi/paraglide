@@ -618,8 +618,15 @@ final class Agent: ObservableObject {
         func keyRisk(_ k: String) async -> (q: String, what: String)? {
             let id = front?.bundleIdentifier, keys = Risk.normal(k).keys
             guard keys.contains("return") || keys.contains("space") else { return Risk.key(k, bundle: id).map { ("OK to \($0)?", $0) } }
-            let c = await AX.context(), s = await AX.spot(web: Risk.isBrowser(id))
-            if keys.contains("return"), let a = s.address { return webRisk(a).map { ($0.q, "open " + $0.site.host) } }
+            var s = await AX.spot(web: Risk.isBrowser(id))
+            if keys.contains("return"), s.address != nil {
+                // The last letters may still be on their way, and "github.com" can turn into "github.com.elsewhere". Wait until it holds still.
+                var same = 0
+                for _ in 0..<12 where same < 2 { try? await Task.sleep(for: .milliseconds(30)); let now = await AX.spot(web: true); same = now.address == s.address ? same + 1 : 0; s = now }
+            }
+            // Not yet all there? What was typed is judged as well.
+            if keys.contains("return"), let a = s.address { return (webRisk(a) ?? (a.contains(hands.typed) ? nil : webRisk(hands.typed))).map { ($0.q, "open " + $0.site.host) } }
+            let c = await AX.context()
             var f = s.focus; f.written = f.written || c.writing || drafts.contains(page(c))
             return Risk.key(k, bundle: id, focus: f).map { ("OK to \($0)?", $0) }
         }
