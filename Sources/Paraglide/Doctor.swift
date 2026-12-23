@@ -6,8 +6,7 @@ import os
 /// badly; the next launch turns what it left behind into one readable report. Everything stays on this Mac.
 enum Doctor {
     static let folder: URL = {
-        let i = CommandLine.arguments.firstIndex(of: "--logs")
-        let u = i.map { URL(fileURLWithPath: CommandLine.arguments[$0 + 1]) } ?? FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Logs/Paraglide", isDirectory: true)
+        let u = Dev.value("--logs").map { URL(fileURLWithPath: $0) } ?? FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Logs/Paraglide", isDirectory: true)
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return u
     }()
@@ -22,7 +21,7 @@ enum Doctor {
 
     /// Call first thing, before anything can fail.
     static func start() {
-        testing = CommandLine.arguments.contains("--logs")
+        testing = Dev.has("--logs")
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         try? JSONEncoder().encode(Run(pid: pid, started: Date().timeIntervalSince1970, version: v, macOS: ProcessInfo.processInfo.operatingSystemVersionString)).write(to: file("json", pid))
         // Swift explains itself on stderr when it traps ("Index out of range", file, line). Normally that is lost.
