@@ -15,13 +15,18 @@ final class Brain {
     private var stderrTail = ""
     private let writer = DispatchQueue(label: "paraglide.brain.write")
 
-    /// Nothing from the shell the app may have been opened from, its folder above all.
-    /// If Claude Code looks into Documents or Downloads, macOS asks the user about Paraglide. That is also why skills are off: they can be links to there.
-    static let environment = ProcessInfo.processInfo.environment
-        .filter { k, _ in !k.hasPrefix("CLAUDE") && !k.hasPrefix("ANTHROPIC") && k != "PWD" && k != "OLDPWD" }
-        .merging(["PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:\(NSHomeDirectory())/.local/bin"]) { $1 }
+    /// Only what Claude Code needs. Whoever starts the app sets the rest, and some of it (NODE_OPTIONS, DYLD_…) loads their code.
+    /// The shell's folder stays out too: if Claude Code looks into Documents or Downloads, macOS asks the user about Paraglide.
+    /// That is also why skills are off: they can be links to there.
+    static let environment: [String: String] = {
+        let keep: Set<String> = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TZ", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"]
+        var env = ProcessInfo.processInfo.environment.filter { keep.contains($0.key) || $0.key.hasPrefix("LC_") }
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:\(NSHomeDirectory())/.local/bin"
+        return env
+    }()
 
     static func findClaude() -> String? {
+        if let stand = Dev.value("--claude") { return stand }      // a scripted one, to test what a tricked Claude could do
         let home = NSHomeDirectory()
         return ["\(home)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude", "\(home)/.claude/local/claude", "\(home)/.bun/bin/claude"]
             .first { FileManager.default.isExecutableFile(atPath: $0) }
@@ -87,7 +92,9 @@ final class Brain {
         isDead = true; onEvent = nil
         output.fileHandleForReading.readabilityHandler = nil
         errors.fileHandleForReading.readabilityHandler = nil
-        try? input.fileHandleForWriting.close()
+        // In line behind any write still queued: writing to a closed handle takes the whole app down.
+        let h = input.fileHandleForWriting
+        writer.async { try? h.close() }
         if process.isRunning { process.terminate() }
     }
 
@@ -140,7 +147,7 @@ struct Oops: LocalizedError { let errorDescription: String?; init(_ s: String) {
 enum Paths {
     static let support: URL = {
         // Tests keep their history and settings apart from the user's.
-        let test = CommandLine.arguments.firstIndex(of: "--support").map { URL(fileURLWithPath: CommandLine.arguments[$0 + 1], isDirectory: true) }
+        let test = Dev.value("--support").map { URL(fileURLWithPath: $0, isDirectory: true) }
         let u = test ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Paraglide", isDirectory: true)
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return u
@@ -149,7 +156,7 @@ enum Paths {
 
 /// Timings only by default: which step, how long. Never screenshots.
 enum Log {
-    static let echo = CommandLine.arguments.contains("--stdin")
+    static let echo = Dev.has("--stdin")
     static let url = Paths.support.appendingPathComponent("timings.jsonl")
     private static let q = DispatchQueue(label: "paraglide.log")
     /// Also in Console.app, under com.local.paraglide.

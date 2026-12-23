@@ -22,7 +22,7 @@ final class Setup: NSObject, ObservableObject {
     private var state = SetupState(), card: NSPanel?, strip: NSPanel?, loop: Task<Void, Never>?, follow: Timer?
     private var inSettings = false, openedAt = 0.0, probedAt = 0.0, claudeAt = 0.0, probing = false, toldClaude = false, checkingClaude = false
     /// Development only: steps are granted by hand and System Settings stays closed.
-    static let pretend = CommandLine.arguments.contains("--pretend")
+    static let pretend = Dev.has("--pretend")
 
     /// Voice is optional, so it alone never brings setup back.
     static var needed: Bool { pretend || Brain.findClaude() == nil || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() || UserDefaults.standard.bool(forKey: "settingUp") }

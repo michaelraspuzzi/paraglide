@@ -6,6 +6,8 @@ public enum Action: Equatable, Sendable {
     case click(x: Double, y: Double, count: Int, right: Bool, label: String)
     case move(x: Double, y: Double, label: String)
     case drag(x1: Double, y1: Double, x2: Double, y2: Double)
+    /// One freehand line through all the points: x1, y1, x2, y2...
+    case stroke([Double])
     case scroll(x: Double, y: Double, dir: String, amount: Int)
     /// Text arrives in chunks while the model is still writing it.
     case type(String)
@@ -97,6 +99,10 @@ public struct ActionParser {
         case "drag":
             guard let a = n(0), let b = n(1), let c = n(2), let d = n(3) else { return .bad(line) }
             return .drag(x1: a, y1: b, x2: c, y2: d)
+        case "stroke":
+            let v = words.compactMap { Double($0) }
+            guard v.count == words.count, v.count >= 4, v.count % 2 == 0 else { return .bad(line) }
+            return .stroke(v)
         case "scroll":
             guard let x = n(0), let y = n(1), words.count > 2, ["up", "down", "left", "right"].contains(words[2].lowercased()) else { return .bad(line) }
             return .scroll(x: x, y: y, dir: words[2].lowercased(), amount: min(30, max(1, Int(n(3) ?? 5))))
@@ -166,19 +172,20 @@ public enum Risk {
     static let soft: Set<String> = ["post", "reply", "share", "order", "book", "invite"]
     static let opens: Set<String> = ["menu", "edit", "view", "options", "more", "open", "show", "see", "history", "details", "settings", "start", "analytics", "link"]
     /// `drafted`: something has been written on this page, so Reply or Post may well send it.
-    public static func click(_ label: String, drafted: Bool = true) -> String? {
-        let l = label.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !l.isEmpty, l.count <= 48 else { return nil }
+    /// `button`: the Mac says it is one, so a long name is no reason to let it through.
+    public static func click(_ label: String, drafted: Bool = true, button: Bool = false) -> String? {
+        let l = plain(label)
+        guard !l.isEmpty, button || l.count <= 48 else { return nil }
         let tokens = l.split(whereSeparator: { !$0.isLetter }).map(String.init)
-        for w in words {
+        for w in words + more {
             let want = w.split(separator: " ").map(String.init)
             // Anywhere in a short label ("Place your order"), only near the start of a longer one.
-            for i in 0..<(tokens.count <= 5 ? tokens.count : 2) where Array(tokens.dropFirst(i).prefix(want.count)) == want {
+            for i in 0..<(tokens.count <= 5 ? tokens.count : button ? 5 : 2) where Array(tokens.dropFirst(i).prefix(want.count)) == want {
                 if soft.contains(w), !drafted, w == "reply" || !opens.isDisjoint(with: tokens) { continue }
                 return w
             }
         }
-        return nil
+        return other(l, tokens)
     }
     /// "7 button" and "7", "Multiply" and "multiply button".
     public static func sameName(_ a: String, _ b: String) -> Bool {
@@ -188,12 +195,13 @@ public enum Risk {
     /// Does what the user agreed to cover this button? The risky word itself has to have been in the question.
     public static func covers(_ granted: String, _ what: String) -> Bool {
         // The question itself, not the message quoted in it: a letter that mentions paying is no yes to paying.
-        let g = head(granted).lowercased(), w = what.lowercased()
+        let g = plain(head(granted)), w = plain(what)
         if words.contains(where: { w.contains($0) && g.contains($0) }) { return true }
-        return families.contains { f in f.contains(where: w.contains) && f.contains(where: g.contains) }
+        return families.contains { f in f.contains(where: w.contains) && f.contains(where: g.contains) } || w == g
     }
     /// A yes to "Reply to Sam" is a yes to the button that says Send.
-    static let families = [["send", "reply", "post", "publish", "tweet", "submit"], ["buy", "pay", "purchase", "place order", "checkout", "check out"], ["delete", "remove", "erase"]]
+    static let families = [["send", "reply", "post", "publish", "tweet", "submit"] + (send + sendCJK).map(plain), ["buy", "pay", "purchase", "place order", "checkout", "check out"] + (buy + buyCJK).map(plain),
+                           ["delete", "remove", "erase", "move to trash", "move to bin"] + (erase + eraseCJK).map(plain)]
     /// "Send to Sam: “All fixed.”" is asked as "Send to Sam".
     public static func head(_ q: String) -> String {
         if q.hasPrefix("Click “") { return q }      // the app's own question: the quote is the button
@@ -201,7 +209,8 @@ public enum Risk {
         return h.isEmpty ? q : h
     }
     static let chat = ["com.apple.MobileSMS", "com.tinyspeck.slackmacgap", "net.whatsapp.WhatsApp", "com.hnc.Discord", "ru.keepcoder.Telegram",
-                       "org.whispersystems.signal-desktop", "com.microsoft.teams2", "com.facebook.archon"]
+                       "org.whispersystems.signal-desktop", "com.microsoft.teams2", "com.facebook.archon",
+                       "com.microsoft.teams", "us.zoom.xos", "com.tencent.xinWeChat", "jp.naver.line.mac", "com.skype.skype", "im.riot.app", "com.automattic.beeper.desktop"]
     public static func isChat(_ bundle: String?) -> Bool { bundle.map { chat.contains($0) } ?? false }
     /// One spelling for every way of writing a shortcut, so "return+command" cannot slip past "cmd+return".
     public static func normal(_ combo: String) -> (mods: Set<String>, keys: [String]) {
@@ -210,7 +219,7 @@ public enum Risk {
         for p in combo.lowercased().split(whereSeparator: { $0 == "+" || $0 == " " }) { let k = alias[String(p)] ?? String(p); if ["cmd", "alt", "ctrl", "shift", "fn"].contains(k) { mods.insert(k) } else { keys.append(k) } }
         return (mods, keys)
     }
-    public static func key(_ combo: String, bundle: String?) -> String? {
+    public static func key(_ combo: String, bundle: String?, focus: Focus = Focus()) -> String? {
         let (m, k) = normal(combo)
         if k.contains("return") {
             if m.contains("cmd") || m.contains("ctrl") { return "send with \(combo)" }
@@ -221,7 +230,7 @@ public enum Risk {
             // In Finder this is the Trash; with shift or option it empties or skips it.
             if bundle == "com.apple.finder" || m.contains("shift") || m.contains("alt") { return "delete this" }
         }
-        return nil
+        return lands(m, k, bundle: bundle, focus)
     }
 }
 

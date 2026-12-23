@@ -14,6 +14,8 @@ import Foundation
 @Test func sloppyLines() {
     #expect(ActionParser.parse("`click 512, 300`") == .click(x: 512, y: 300, count: 1, right: false, label: ""))
     #expect(ActionParser.parse("I will click it") == .bad("I will click it")); #expect(ActionParser.parse("  ") == nil)
+    #expect(ActionParser.parse("stroke 1 2 3 4 1 2") == .stroke([1, 2, 3, 4, 1, 2]))
+    #expect(ActionParser.parse("stroke 1 2 3") == .bad("stroke 1 2 3"))
     #expect(ActionParser.parse("scroll 10 20 down 99") == .scroll(x: 10, y: 20, dir: "down", amount: 30))
 }
 @Test func riskyClicks() {

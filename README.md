@@ -66,15 +66,25 @@ Right-click the Dock icon for the model, spoken replies, plan usage, Clear histo
 
 ## When something goes wrong
 
-Crashes, freezes of 4 seconds or more, and errors are written to `~/Library/Logs/Paraglide`. After a crash, the next launch says so on the bar, and right-click the Dock icon > **Last problem** opens the report: what failed, where in the code, and the last steps before it. The last 20 reports are kept, on this Mac only. They hold timings and error messages, not your words or your screen. Errors also show in Console.app under `com.local.paraglide`. `--logs DIR` puts them elsewhere for a test, and then a crash on purpose shows no macOS dialog.
+Crashes, freezes of 4 seconds or more, and errors are written to `~/Library/Logs/Paraglide`. After a crash, the next launch says so on the bar, and right-click the Dock icon > **Last problem** opens the report: what failed, where in the code, and the last steps before it. The last 20 reports are kept, on this Mac only. They hold timings and error messages, not your words or your screen. Errors also show in Console.app under `com.local.paraglide`. In a debug build, `--logs DIR` puts them elsewhere for a test, and then a crash on purpose shows no macOS dialog.
 
 ## Safety
 
-- Asks before Send, Delete, Buy, Post, Submit and similar, before ⌘Return, and before Return in chat apps.
-- Asks before controlling Terminal, System Settings, Shortcuts and script editors.
-- Password managers are cut out of the screenshots. Password fields are refused.
-- The model has no shell or file tools, so text on a web page cannot reach them.
-- While a task runs, and while you type or dictate one if the head start is on, screenshots of the display go to Anthropic through Claude Code. Paraglide itself saves no screenshots, only step timings.
+These checks run on your Mac, outside the model, so text on a web page can't talk its way past them:
+
+- **Asks first** before Send, Delete, Buy, Post, Approve, Merge, Deploy and similar buttons, also in other common languages, and before a click on a button without a name on a page where something was typed.
+- **Keys count as clicks.** Return in a chat or a web message box, ⌘Return, and Space or Return on a button like Send are all asked about.
+- **Web addresses.** Well-known sites and ones you named open right away. Any other site is asked about, because an address can carry what is on your screen to its owner.
+- **Apps that can run commands.** Asks before controlling Terminal, code editors, System Settings, Shortcuts and script editors.
+- **Passwords.** Password managers are cut out of the screenshots, and password fields are refused.
+- **No shell or file tools** for the model.
+- **Other programs** can't load code into Paraglide (hardened runtime), and the switches used for testing are only in debug builds.
+
+This is a safety net, not a guarantee. A web page can draw something that looks like nothing and sends, clicking a link opens it without asking, and software already running under your account can do a lot without Paraglide. Watch it on pages you don't trust.
+
+While a task runs, and while you type or dictate one if the head start is on, screenshots of the display go to Anthropic through Claude Code. Paraglide itself saves no screenshots, only step timings.
+
+`swift test` checks the rules. `swift build && Tests/attack/run.py` attacks a debug build the way a tricked Claude would, on a pretend page; it uses your mouse for about a minute. Found a hole? See [SECURITY.md](SECURITY.md).
 
 ## Limits
 

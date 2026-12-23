@@ -25,11 +25,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.bar.held = false; self.bar.open()
             if self.agent.state == .idle, self.agent.reply.isEmpty { self.agent.setReply("You’re all set. Tell me what to do, or try “What’s on my screen?”") }
         }
-        let fresh = Setup.needed && (Setup.pretend || CommandLine.arguments.contains("--setup") || !CommandLine.arguments.contains("--stdin"))
+        let fresh = Setup.needed && (Setup.pretend || Dev.has("--setup") || !Dev.has("--stdin"))
         if fresh { permissions() } else { agent.start() }
         if let trouble { agent.setReply(trouble + " Right-click the Dock icon > Last problem to see what happened.") }
-        if CommandLine.arguments.contains("--stdin") { readStdin() }
-        Log.write("launched", ["version": "0.23"])
+        #if DEBUG
+        if Dev.has("--stdin") { readStdin() }
+        #endif
+        Log.write("launched", ["version": "0.24"])
         // Opened by hand: show it is here.
         if !Log.echo, !fresh { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in Dock.giveBack { self?.bar.open() } } }
     }
@@ -148,6 +150,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         agent.shutDown()
     }
 
+    #if DEBUG
     /// Development only: one line in = one message from the user. `!stop`, `!yes`, `!no`, `!quit`, `!hear file`.
     private func readStdin() {
         Thread.detachNewThread {
@@ -192,11 +195,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
     }
+    #endif
 }
 
 // A fresh copy, asked only whether it may see the screen. See `Probe`.
 if CommandLine.arguments.contains(Probe.flag) { exit(CGPreflightScreenCaptureAccess() ? 10 : 11) }
-if let i = CommandLine.arguments.firstIndex(of: "--setup-sheet") { MainActor.assumeIsolated { setupSheet(to: CommandLine.arguments[i + 1]) }; exit(0) }
+if let to = Dev.value("--setup-sheet") { MainActor.assumeIsolated { setupSheet(to: to) }; exit(0) }
 if let i = CommandLine.arguments.firstIndex(of: "--iconset") { MainActor.assumeIsolated { AppIcon.iconset(to: CommandLine.arguments[i + 1]) }; exit(0) }
 if let i = CommandLine.arguments.firstIndex(of: "--sheet") { MainActor.assumeIsolated { gliderSheet(to: CommandLine.arguments[i + 1]) }; exit(0) }
 Doctor.start()

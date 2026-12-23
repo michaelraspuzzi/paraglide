@@ -5,6 +5,7 @@
 # permissions are lost. This one never leaves its folder, is not trusted for anything, and your own keychains and their
 # settings are not touched: codesign is given a home of its own to look in.
 set -e
+HERE=${0:A:h}
 DIR=${SIGN_DIR:-$HOME/Library/Application Support/Paraglide/signing}
 NAME="Paraglide on this Mac" ID=${ID:-com.local.paraglide}
 mkdir -p "$DIR/home/Library/Preferences" "$DIR/home/Library/Keychains"; chmod 700 "$DIR"
@@ -36,5 +37,7 @@ fi
 apart security list-keychains -d user -s "$KC"
 apart security unlock-keychain -p "$(<$PASS)" "$KC"
 HASH=$(apart security find-identity -p codesigning "$KC" | awk '/Paraglide/{print $2; exit}')
-apart codesign --force --keychain "$KC" --identifier "$ID" --sign "$HASH" "$1" 2>&1 | grep -v "replacing existing" || true
+apart codesign --force --keychain "$KC" --options runtime --entitlements "$HERE/Paraglide.entitlements" --identifier "$ID" --sign "$HASH" "$1" 2>&1 | grep -v "replacing existing" || true
 codesign --verify --strict "$1"
+# Without the hardened runtime, any other program could load its code into Paraglide and use its permissions.
+codesign -dv "$1" 2>&1 | grep -q "flags=.*runtime" || { echo "Not protected by the hardened runtime. Do not use this build."; exit 1 }
