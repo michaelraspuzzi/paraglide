@@ -16,6 +16,7 @@ final class Brain {
     private let writer = DispatchQueue(label: "paraglide.brain.write")
 
     static func findClaude() -> String? {
+        if let stand = Dev.value("--claude") { return stand }      // a scripted one, to test what a tricked Claude could do
         let home = NSHomeDirectory()
         return ["\(home)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude", "\(home)/.claude/local/claude", "\(home)/.bun/bin/claude"]
             .first { FileManager.default.isExecutableFile(atPath: $0) }
@@ -31,7 +32,9 @@ final class Brain {
         process.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                              "--replay-user-messages", "--model", model, "--effort", "low", "--tools", "", "--strict-mcp-config",
                              "--mcp-config", #"{"mcpServers":{}}"#, "--setting-sources", "", "--no-session-persistence", "--system-prompt", prompt]
-        var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("CLAUDE") && !$0.key.hasPrefix("ANTHROPIC") }
+        // Only what it needs. Whoever starts the app sets the rest, and some of it (NODE_OPTIONS, DYLD_…) loads their code.
+        let keep: Set<String> = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TZ", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"]
+        var env = ProcessInfo.processInfo.environment.filter { keep.contains($0.key) || $0.key.hasPrefix("LC_") }
         env["MAX_THINKING_TOKENS"] = "0"
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:\(NSHomeDirectory())/.local/bin"
         process.environment = env
@@ -137,7 +140,7 @@ struct Oops: LocalizedError { let errorDescription: String?; init(_ s: String) {
 enum Paths {
     static let support: URL = {
         // Tests keep their history and settings apart from the user's.
-        let test = CommandLine.arguments.firstIndex(of: "--support").map { URL(fileURLWithPath: CommandLine.arguments[$0 + 1], isDirectory: true) }
+        let test = Dev.value("--support").map { URL(fileURLWithPath: $0, isDirectory: true) }
         let u = test ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Paraglide", isDirectory: true)
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return u
@@ -146,7 +149,7 @@ enum Paths {
 
 /// Timings only by default: which step, how long. Never screenshots.
 enum Log {
-    static let echo = CommandLine.arguments.contains("--stdin")
+    static let echo = Dev.has("--stdin")
     static let url = Paths.support.appendingPathComponent("timings.jsonl")
     private static let q = DispatchQueue(label: "paraglide.log")
     /// Also in Console.app, under com.local.paraglide.

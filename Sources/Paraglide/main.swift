@@ -19,8 +19,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Dock.watch(); menu(); hotkey(); agent.start(); watchUser()
         if !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() { permissions() }
         if let trouble { agent.setReply(trouble + " Right-click the Dock icon > Last problem to see what happened.") }
-        if CommandLine.arguments.contains("--stdin") { readStdin() }
-        Log.write("launched", ["version": "0.20"])
+        #if DEBUG
+        if Dev.has("--stdin") { readStdin() }
+        #endif
+        Log.write("launched", ["version": "0.20.1"])
         // Opened by hand: show it is here.
         if !Log.echo { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in Dock.giveBack { self?.bar.open() } } }
     }
@@ -137,6 +139,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         agent.shutDown()
     }
 
+    #if DEBUG
     /// Development only: one line in = one message from the user. `!stop`, `!yes`, `!no`, `!quit`, `!hear file`.
     private func readStdin() {
         Thread.detachNewThread {
@@ -177,6 +180,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
     }
+    #endif
 }
 
 if let i = CommandLine.arguments.firstIndex(of: "--iconset") { MainActor.assumeIsolated { AppIcon.iconset(to: CommandLine.arguments[i + 1]) }; exit(0) }

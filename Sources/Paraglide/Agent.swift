@@ -70,12 +70,14 @@ final class Agent: ObservableObject {
     private var journal = Journal(), seeded = false, lastUsed = Date(), talking = false
     private var allowedApps: Set<String> = [], unreported: [String] = []
     private let journalURL = Paths.support.appendingPathComponent("journal.json")
-    private let trace: URL? = CommandLine.arguments.firstIndex(of: "--trace").map { URL(fileURLWithPath: CommandLine.arguments[$0 + 1]) }
+    private let trace: URL? = Dev.value("--trace").map { URL(fileURLWithPath: $0) }
     private var step = 0
     /// The task has used the mouse or keyboard, so a hand on them means "mine now".
     private var usedHands = false
     /// What the user just agreed to, so the matching button does not ask a second time.
-    private var granted: String?, grantedAt = 0
+    private var granted: String?, grantedAt = 0, grantedIn: String?
+    /// The user's own words in this task, and the sites they said yes to: what decides which web addresses need asking.
+    private var said = "", sites: Set<String> = []
     /// Mid-way through one `type` line that already passed its checks.
     private var typing = false
 
@@ -83,7 +85,7 @@ final class Agent: ObservableObject {
     private struct Ahead { let text: String, brain: Brain, shot: Eyes.Shot, context: AX.Context, events: AsyncStream<Brain.Event>, sent: Double, front: pid_t?, cont: AsyncStream<Brain.Event>.Continuation; var over = false }
     private var ahead: Ahead?, wasted = false, guesses = 0, guessing: Task<Void, Never>?
 
-    private static let maxShots = CommandLine.arguments.firstIndex(of: "--rotate-after").flatMap { Int(CommandLine.arguments[$0 + 1]) } ?? 40
+    private static let maxShots = Dev.value("--rotate-after").flatMap { Int($0) } ?? 40
 
     // MARK: Start and sessions
 
@@ -221,7 +223,7 @@ final class Agent: ObservableObject {
 
     // MARK: What the user does
 
-    func submit(_ raw: String) {
+    func submit(_ raw: String, own: Bool = true) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         mouth.hush()
@@ -240,12 +242,14 @@ final class Agent: ObservableObject {
         default: break
         }
         let mid = isWorking || state == .paused, early = mid ? nil : takeAhead(text)
+        if !mid { said = ""; sites = [] }
+        if own { said += " " + text }
         // The early start already read the journal, so this line is new to neither.
         remember("User", text)
         let q: String? = { if case .approve(let q) = state { return q } else { return nil } }()
         begin((q != nil ? "User (instead of Allow or No to “\(q!)”): " : mid ? "User (while you were working): " : "User: ") + text, isNew: !mid, early: early)
     }
-    func doNext() { let n = next; next = ""; if !n.isEmpty { submit(n) } }
+    func doNext() { let n = next; next = ""; if !n.isEmpty { submit(n, own: false) } }      // Claude's words, so they name no sites
 
     func halt(_ why: String) {
         guard isWorking || state == .paused || talking else { return }
@@ -393,7 +397,7 @@ final class Agent: ObservableObject {
             }
         }
     }
-    private static let patience = CommandLine.arguments.firstIndex(of: "--patience").flatMap { Double(CommandLine.arguments[$0 + 1]) } ?? 40
+    private static let patience = Dev.value("--patience").flatMap { Double($0) } ?? 40
 
     private func finish(_ s: State, _ text: String, who: String = "Paraglide") {
         state = s; status = ""; reply = text; lastUsed = Date(); if s != .idle { next = "" }
@@ -570,7 +574,7 @@ final class Agent: ObservableObject {
 
     private func approved(_ q: String, _ what: String) async -> Bool {
         guard askFirst else { return true }
-        if let g = granted { granted = nil; if step - grantedAt <= 2, Risk.covers(g, what) { return true } }
+        if let g = granted { granted = nil; if step - grantedAt <= 2, grantedIn == NSWorkspace.shared.frontmostApplication?.bundleIdentifier, Risk.covers(g, what) { return true } }
         return await approve(q)
     }
 
@@ -606,21 +610,40 @@ final class Agent: ObservableObject {
         func guardApp(_ target: NSRunningApplication? = nil) async -> Bool {
             let front = target ?? front
             if let id = front?.bundleIdentifier, Guarded.hidden.contains(id) { return false }
-            guard let id = front?.bundleIdentifier, Guarded.ask.contains(id), !allowedApps.contains(id) else { return true }
+            guard let id = front?.bundleIdentifier, Guarded.asks(id), !allowedApps.contains(id) else { return true }
             guard await approve("Let Paraglide control \(front?.localizedName ?? id)?") else { return false }
             allowedApps.insert(id); return true
+        }
+        /// What a key would set off, judged by where the keyboard really is.
+        func keyRisk(_ k: String) async -> (q: String, what: String)? {
+            let id = front?.bundleIdentifier, keys = Risk.normal(k).keys
+            guard keys.contains("return") || keys.contains("space") else { return Risk.key(k, bundle: id).map { ("OK to \($0)?", $0) } }
+            let c = await AX.context(), s = await AX.spot(web: Risk.isBrowser(id))
+            if keys.contains("return"), let a = s.address { return webRisk(a).map { ($0.q, "open " + $0.site.host) } }
+            var f = s.focus; f.written = f.written || c.writing || drafts.contains(page(c))
+            return Risk.key(k, bundle: id, focus: f).map { ("OK to \($0)?", $0) }
+        }
+        func webRisk(_ s: String) -> (q: String, site: Risk.Site)? {
+            guard askFirst, let site = Risk.web(s, said: said, agreed: sites) else { return nil }
+            return ("Open \(site.host)?" + (site.carries ? " The whole address: “\(s.prefix(160))\(s.count > 160 ? "…" : "")”" : ""), site)
         }
         func tap(_ p: inout CGPoint, _ h: AX.Hit?, _ label: String, count: Int, right: Bool) async throws -> (String?, Bool) {
             // Near misses land on the control's center; big controls keep the chosen spot.
             if let h, !h.frame.isEmpty, h.frame.width <= 60, h.frame.height <= 60, h.frame.insetBy(dx: -4, dy: -4).contains(p) { p = CGPoint(x: h.frame.midX, y: h.frame.midY) }
             let c = await AX.context(), drafted = drafts.contains(page(c)) || c.writing
             let real = h?.label ?? "", role = h?.role ?? ""
+            // A click lands in the window under it, which may not be the one in front. What was written there is unknown.
+            let under = AX.owner(p).flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }, behind = under != front?.bundleIdentifier
             // Putting the cursor in a text box, or following a web address, sends nothing.
             let harmless = role.hasPrefix("AXTextA") || role.hasPrefix("AXTextF") || (role == "AXLink" && real.contains(".") && !real.contains(" ")) || (role == "AXLink" && real.contains("/") && !real.contains(" "))
-            if !right, !harmless, let why = Risk.click(real, drafted: drafted) ?? Risk.click(label, drafted: drafted) {
+            let isButton = role != "AXLink" && AX.buttons.contains(role)
+            if !right, !harmless, let why = Risk.click(real, drafted: drafted, button: isButton) ?? Risk.click(label, drafted: drafted) {
                 // Ask with the words that made it risky, not with whatever the page is called.
-                let name = Risk.click(real, drafted: drafted) != nil ? real : label
+                let name = Risk.click(real, drafted: drafted, button: isButton) != nil ? real : label
                 guard await approved("Click “\(name)”?", name) else { try Task.checkCancellation(); return ("user said NO to \(why)", false) }
+            } else if !right, role == "AXButton", real.isEmpty, drafted || behind, Risk.isBrowser(under) || Risk.isChat(under) {
+                // Nothing on the Mac says what it does, and there is something here to send. Claude's word is not enough.
+                guard await approved("Click “\(label.isEmpty ? "a button" : label)”? It has no name, so it could be Send.", "send") else { try Task.checkCancellation(); return ("user said NO to that button", false) }
             }
             try Task.checkCancellation()
             guard await guardApp(AX.owner(p).flatMap { NSRunningApplication(processIdentifier: $0) }) else { return ("user did not allow this app", false) }
@@ -650,7 +673,7 @@ final class Agent: ObservableObject {
         case .wait(let s): show("Waiting"); try await eyes.settle(react: s, quiet: 0.3, limit: s); return (nil, true)
         case .look: return (nil, false)
         case .confirm(let s):
-            let yes = await approve(s); try Task.checkCancellation(); granted = yes ? s : nil; grantedAt = step
+            let yes = await approve(s); try Task.checkCancellation(); granted = yes ? s : nil; grantedAt = step; grantedIn = front?.bundleIdentifier
             return ("confirm \(s): user said \(yes ? "YES, do it now" : "NO, do not do it")", yes)
         case .bad(let s): return ("not an action line: \(s.prefix(60))", true)
         case .move(let x, let y, let label): show(label); try await hands.glide(to: at(x, y)); hands.point(at: at(x, y)); return (nil, true)
@@ -716,11 +739,28 @@ final class Agent: ObservableObject {
                 typing = true; drafts.insert(page(c))
                 remember("did", "typed into \(c.app)")
             }
-            try await hands.type(s, softReturn: Risk.isChat(front?.bundleIdentifier) || ["com.google.Chrome", "com.apple.Safari", "company.thebrowser.Browser", "org.mozilla.firefox"].contains(front?.bundleIdentifier ?? ""))
+            // A tab moves the keyboard, and then a space or a new line presses whatever it moved to.
+            let soft = Risk.isChat(front?.bundleIdentifier) || Risk.isBrowser(front?.bundleIdentifier)
+            for piece in Risk.pieces(s) {
+                let moved = hands.typed.isEmpty || hands.typed.last == "\t"
+                if hands.typed.last == "\t" {
+                    try await Task.sleep(for: .milliseconds(50))
+                    if await AX.context().secure { return ("refused: that is a password field. Ask the user to fill it in", false) }
+                }
+                let key = piece.hasPrefix("\n") ? (soft ? "shift+return" : "return") : piece.hasPrefix(" ") ? "space" : ""
+                if !key.isEmpty, moved || key == "return", let r = await keyRisk(key) {
+                    guard await approved(r.q, r.what) else { try Task.checkCancellation(); return ("user said NO to \(r.what)", false) }
+                }
+                try Task.checkCancellation()
+                try await hands.type(piece, softReturn: soft)
+            }
             return ("typed", true)
         case .key(let k):
             show(k.uppercased() == k ? k : "Pressing \(k)"); releaseKeyboard?()
-            if let why = Risk.key(k, bundle: front?.bundleIdentifier) { guard await approved("OK to \(why)?", why) else { return ("user said NO to \(why)", false) } }
+            if let r = await keyRisk(k) {
+                guard await approved(r.q, r.what) else { return ("user said NO to \(r.what)", false) }
+                if r.what.hasPrefix("open ") { sites.insert(String(r.what.dropFirst(5))) }
+            }
             guard await guardApp() else { return ("user did not allow this app", false) }
             try Task.checkCancellation()
             lastKey = k.lowercased()
@@ -728,6 +768,11 @@ final class Agent: ObservableObject {
             remember("did", "pressed \(k)"); return ("pressed \(k)", true)
         case .open(let s):
             show("Opening \(s.replacingOccurrences(of: "https://", with: "").prefix(40))")
+            let isWeb = s.lowercased().contains("://") || Hands.findApp(s.trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))) == nil
+            if isWeb, let r = webRisk(s) {
+                guard await approved(r.q, "open " + r.site.host) else { try Task.checkCancellation(); return ("user said NO to opening \(r.site.host)", false) }
+                try Task.checkCancellation(); sites.insert(r.site.host)
+            }
             do {
                 let r = try await hands.open(s); remember("did", r); try Task.checkCancellation()
                 if r.hasSuffix("browser") { try await eyes.settle(react: 1.5, quiet: 0.25, limit: 4) }

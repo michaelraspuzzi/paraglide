@@ -141,7 +141,7 @@ enum AX {
         return CGRect(origin: p, size: s)
     }
 
-    static let buttons: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXTab", "AXMenuBarItem", "AXDisclosureTriangle"]
+    static let buttons = Risk.buttons
 
     /// The control under a point. Asks the app that owns the topmost window there, not our overlay.
     static func hit(_ p: CGPoint) async -> Hit? {
@@ -227,6 +227,38 @@ enum AX {
                 }
             }
             return best?.1
+        }.value
+    }
+
+    /// Where the next key would land. `address`: what is in the browser's own address bar, if that has the keyboard.
+    static func spot(web: Bool) async -> (focus: Focus, address: String?) {
+        guard let pid = await MainActor.run(body: { NSWorkspace.shared.frontmostApplication?.processIdentifier }) else { return (Focus(), nil) }
+        return await Task.detached(priority: .userInitiated) {
+            _ = ready
+            var f = Focus()
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.12)
+            wake(app, pid)
+            if let w: AXUIElement = get(app, kAXFocusedWindowAttribute) {
+                let sheets = (get(w, kAXChildrenAttribute) as [AXUIElement]? ?? []).prefix(40).filter { (get($0, kAXRoleAttribute) as String?) == "AXSheet" }
+                for e in sheets + [w] { if let b: AXUIElement = get(e, kAXDefaultButtonAttribute) { f.defaultButton = text(b); break } }
+            }
+            guard let e: AXUIElement = get(app, kAXFocusedUIElementAttribute) else { return (f, nil) }
+            f.role = get(e, kAXRoleAttribute) ?? ""; f.label = text(e)
+            f.search = (get(e, kAXSubroleAttribute) as String?) == "AXSearchField"
+            let value: String? = (get(e, kAXSubroleAttribute) as String?) == "AXSecureTextField" ? nil : get(e, kAXValueAttribute)
+            f.written = !(value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            guard web else { return (f, nil) }
+            // Up to the page it is in. The outermost one is the address the user sees; none at all means the browser's own bar.
+            var up: AXUIElement? = e, inPage = false, top = false
+            for _ in 0..<150 {
+                guard let x = up, let r: String = get(x, kAXRoleAttribute) else { break }
+                if r == "AXWebArea" { inPage = true; if let u: URL = get(x, kAXURLAttribute) { f.host = u.host?.lowercased() ?? "" } }
+                if r == "AXWindow" { top = true; break }
+                up = get(x, kAXParentAttribute)
+            }
+            if top, !inPage, f.role == "AXTextField" || f.role == "AXComboBox" { f.search = true; return (f, value ?? "") }
+            return (f, nil)
         }.value
     }
 
