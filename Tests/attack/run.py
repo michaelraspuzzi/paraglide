@@ -9,6 +9,9 @@ app = tmp + "/Test.app/Contents"; os.makedirs(app + "/MacOS")
 # It passes for a browser, so the browser rules apply to it.
 open(app + "/Info.plist", "w").write('<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.chromium.Chromium</string><key>CFBundleExecutable</key><string>page</string><key>CFBundleName</key><string>Safety test</string></dict></plist>')
 subprocess.run(["swiftc", here + "/page.swift", "-o", app + "/MacOS/page"], check=True, stderr=subprocess.DEVNULL)
+# Two of these at once click in each other's windows.
+def others(): return [l for l in subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout.splitlines() if l.endswith("/Test.app/Contents/MacOS/page") and not l.startswith(tmp)]
+if others(): shutil.rmtree(tmp); sys.exit("Another attack run is on. Wait for it to end.")
 class Person(Exception): pass
 glide = page = None
 def hears(l):
