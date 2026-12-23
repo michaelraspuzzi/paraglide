@@ -4,15 +4,26 @@
 
 A local, native Mac take on OpenAI Skydive that runs on your own Claude Code login. Tell it what to do by typing or talking, watch the cursor do it, and cut in whenever you like.
 
-## Start it
+## Install
 
-You need macOS 26, Xcode 26 or its command line tools, and [Claude Code](https://claude.com/claude-code) installed and logged in.
+You need macOS 26 and a Claude plan. In Terminal:
 
-1. Clone this repository and run `./build.sh`. It signs with your Apple Development certificate, so permissions survive rebuilds. If it says the signature is temporary, make a new certificate in Xcode > Settings > Accounts > Manage Certificates.
-2. `open build/Paraglide.app`
-3. Turn on Paraglide under System Settings > Privacy & Security for **Screen Recording** and **Accessibility**, then reopen it. Microphone is asked for the first time you talk.
+```bash
+curl -fsSL https://raw.githubusercontent.com/michaelraspuzzi/paraglide/main/install.sh | zsh
+```
 
-After a change to the code, `./update.sh` builds, swaps in the new version and opens it.
+Or clone this repository and run `./install.sh`. It builds Paraglide on your Mac, puts it in Applications and opens it. If Apple's command line tools are missing, it starts their installer first.
+
+Paraglide then takes you through setup, one thing at a time:
+
+<img src="docs/setup.png" width="840" alt="Three setup cards: let Claude click and type, talk to it if you like, let Claude see your screen">
+
+1. **Claude Code**, installed and logged in. Skipped if it already is.
+2. **Clicking and typing.** System Settings opens on the right list, with a strip holding Paraglide below it. Drag the strip into the list, by any part of it.
+3. **The microphone**, if you want to talk to it.
+4. **Seeing the screen.** The same drag, then macOS restarts Paraglide and you are done.
+
+Run the same command again to update (`./update.sh` in a clone). Permissions stay.
 
 ## Use it
 
@@ -20,7 +31,7 @@ After a change to the code, `./update.sh` builds, swaps in the new version and o
 |---|---|
 | Open the bar | click the Dock icon, or tap ⌃Space (⌃⌥Space if another app already has it; the bar shows which). It stays until you close it, so the next request is one click away. Drag it wherever you like |
 | Close it | the ✕ on its corner, or click the Dock icon again. The ✕ also stops a running task |
-| Talk | hold the same keys, let go to send. Or click the mic for hands-free |
+| Talk | hold the same keys, let go to send. Or click the mic for hands-free: it waits while you think, and takes it from there about 1.5 seconds after you finish |
 | Change its mind mid-task | just type or talk. Hands wait while you do, then it re-plans |
 | Work alongside it | Claude has a pointer of its own, so move your mouse freely. Click, type or scroll and it gives way at once ("Your turn"), then carries on by itself 2 seconds after your last click or key (4, then 8 seconds if you step in again soon). To keep it waiting, press pause; that one waits for ▶. Turn this off with **Carry on after I step in** in the Dock menu |
 | Stop | Esc, or say "stop" |
@@ -48,7 +59,9 @@ Right-click the Dock icon for the model, spoken replies, plan usage, Clear histo
 - **Sessions** (`Agent.swift`): a second Claude process is always warm. When the first fills up with screenshots, the spare takes over with a short written log. The log is `~/Library/Application Support/Paraglide/journal.json` and is used for 12 hours.
 - **Glider** (`Glider.swift`): the mark, the app icon and the dive, all drawn in code. `--sheet out.png` renders the icon and the dive frame by frame. After changing the icon, run `.build/release/Paraglide --iconset /tmp/AppIcon.iconset && iconutil -c icns /tmp/AppIcon.iconset -o Resources/AppIcon.icns`.
 - **Bar** (`Bar.swift`): Liquid Glass with a thin clear frost, because macOS darkens the glass when the window is not in front. Only the glass takes clicks; the space around it belongs to the app below.
-- **Voice** (`Voice.swift`): Apple's on-device recognition. Audio stays on the Mac.
+- **Voice** (`Voice.swift`, `Spoken.swift`): two of Apple's on-device recognizers hear the same sound. One is good with everyday words; the other is given the names in your About me, recent requests and open apps. Where they disagree, Claude gets both and settles it with what is on screen, in the same message as the request, so it costs no extra call. In hands-free, a request ends with real quiet, longer when the sentence sounds unfinished. Audio stays on the Mac. Claude has no live voice API (December 2026), and Claude Code's own `/voice` works only inside Claude Code.
+- **Setup** (`Setup.swift`): it never calls the two macOS pop-ups that stack up and hide behind windows. It opens the right list, keeps a strip with the draggable app under the Settings window, and moves on when macOS says yes. A running app keeps hearing "no" about the screen until it restarts, so a fresh copy of it is asked instead. If an update loses a permission, setup comes back for that one only. Nothing it starts looks into Documents, Desktop or Downloads, or macOS would ask about those too: Claude Code runs without skills (they can be links to there), and the installer keeps the app out of them.
+- **Signing** (`sign.sh`): macOS ties permissions to who signed an app, and without a certificate every build counts as a new app. The installer makes a certificate that stays in `~/Library/Application Support/Paraglide/signing`. macOS trusts it for nothing, and your keychains are not touched. Anything that can read that folder could sign an app that passes as Paraglide, so keep it private. Delete it and the next update makes a new one and asks for permissions again.
 - **Doctor** (`Doctor.swift`): see below.
 
 ## When something goes wrong

@@ -15,6 +15,16 @@ final class Brain {
     private var stderrTail = ""
     private let writer = DispatchQueue(label: "paraglide.brain.write")
 
+    /// Only what Claude Code needs. Whoever starts the app sets the rest, and some of it (NODE_OPTIONS, DYLD_…) loads their code.
+    /// The shell's folder stays out too: if Claude Code looks into Documents or Downloads, macOS asks the user about Paraglide.
+    /// That is also why skills are off: they can be links to there.
+    static let environment: [String: String] = {
+        let keep: Set<String> = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TZ", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"]
+        var env = ProcessInfo.processInfo.environment.filter { keep.contains($0.key) || $0.key.hasPrefix("LC_") }
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:\(NSHomeDirectory())/.local/bin"
+        return env
+    }()
+
     static func findClaude() -> String? {
         if let stand = Dev.value("--claude") { return stand }      // a scripted one, to test what a tricked Claude could do
         let home = NSHomeDirectory()
@@ -31,12 +41,9 @@ final class Brain {
         process.currentDirectoryURL = home
         process.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                              "--replay-user-messages", "--model", model, "--effort", "low", "--tools", "", "--strict-mcp-config",
-                             "--mcp-config", #"{"mcpServers":{}}"#, "--setting-sources", "", "--no-session-persistence", "--system-prompt", prompt]
-        // Only what it needs. Whoever starts the app sets the rest, and some of it (NODE_OPTIONS, DYLD_…) loads their code.
-        let keep: Set<String> = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TZ", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"]
-        var env = ProcessInfo.processInfo.environment.filter { keep.contains($0.key) || $0.key.hasPrefix("LC_") }
+                             "--mcp-config", #"{"mcpServers":{}}"#, "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--system-prompt", prompt]
+        var env = Self.environment
         env["MAX_THINKING_TOKENS"] = "0"
-        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:\(NSHomeDirectory())/.local/bin"
         process.environment = env
         process.standardInput = input; process.standardOutput = output; process.standardError = errors
         output.fileHandleForReading.readabilityHandler = { [weak self] h in

@@ -87,14 +87,19 @@ final class Agent: ObservableObject {
 
     private static let maxShots = Dev.value("--rotate-after").flatMap { Int($0) } ?? 40
 
+    /// A permission is missing: setup comes back.
+    var needsSetup: () -> Void = {}
+
     // MARK: Start and sessions
 
     func start() {
         if let d = try? Data(contentsOf: journalURL), let j = try? JSONDecoder().decode(Journal.self, from: d) { journal = j }
         voice.onPartial = { [weak self] in self?.partial($0) }
-        voice.onFinal = { [weak self] in self?.spoke($0) }
+        voice.onFinal = { [weak self] in self?.spoke($0, $1) }
+        voice.names = { [weak self] in self?.namesToHear() ?? [] }
         voice.onLevel = { [weak self] in self?.level = $0 }
         voice.onProblem = { [weak self] in Log.write("problem", ["voice": $0]); self?.reply = $0 }
+        brain?.close()
         do { brain = try fresh(); state = .idle } catch { Log.write("problem", ["why": error.localizedDescription]); state = .problem; reply = error.localizedDescription; return }
         refillSpare()
         voice.prepare()
@@ -223,7 +228,7 @@ final class Agent: ObservableObject {
 
     // MARK: What the user does
 
-    func submit(_ raw: String, own: Bool = true) {
+    func submit(_ raw: String, heardAlso: String = "", spoken: Bool = false, own: Bool = true) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         mouth.hush()
@@ -241,13 +246,16 @@ final class Agent: ObservableObject {
             return
         default: break
         }
-        let mid = isWorking || state == .paused, early = mid ? nil : takeAhead(text)
+        let mid = isWorking || state == .paused, early = mid ? nil : heardAlso.isEmpty ? takeAhead(text) : { dropAhead(); return nil }()
         if !mid { said = ""; sites = [] }
         if own { said += " " + text }
         // The early start already read the journal, so this line is new to neither.
-        remember("User", text)
+        remember("User", text + (heardAlso.isEmpty ? "" : " (or: \(heardAlso))"))
         let q: String? = { if case .approve(let q) = state { return q } else { return nil } }()
-        begin((q != nil ? "User (instead of Allow or No to “\(q!)”): " : mid ? "User (while you were working): " : "User: ") + text, isNew: !mid, early: early)
+        begin((q != nil ? "User (instead of Allow or No to “\(q!)”): " : mid ? "User (while you were working): " : "User: ") + text + (spoken ? Self.ears(heardAlso) : ""), isNew: !mid, early: early)
+    }
+    private static func ears(_ other: String) -> String {
+        "\n(Spoken aloud, so words may be misheard." + (other.isEmpty ? "" : " A second recognizer, better with names but likely to lose the end, heard: “\(other)”.") + " Go by what makes sense with the screen, the log and the names you know. Said to someone else, or only half a thought? Do not act on it: carry on with what you were doing, or done with a short question.)"
     }
     func doNext() { let n = next; next = ""; if !n.isEmpty { submit(n, own: false) } }      // Claude's words, so they name no sites
 
@@ -339,11 +347,31 @@ final class Agent: ObservableObject {
         return Double(a.intersection(b).count) >= Double(a.count) * 0.5
     }
 
-    private func spoke(_ s: String) {
+    private func spoke(_ s: String, _ other: String) {
         talking = false; heard = ""
         if isEcho(s) { return }
-        Log.write("heard", ["chars": s.count])
-        if !s.isEmpty { submit(s) }
+        let differ = Spoken.differ(s, other)
+        Log.write("heard", ["chars": s.count, "differ": differ, "text": Log.echo ? s : "", "other": Log.echo ? other : ""])
+        guard !s.isEmpty, !Dev.has("--dry") else { return }      // --dry: development, only listen
+        // Stopping is safe on either ear. A yes needs both.
+        if Reflex.match(other) == .stop, isWorking { return halt("Stopped") }
+        if approval != nil, differ, case .approve(let q) = state, Reflex.agrees(s, to: q) || Reflex.match(s) == .yes, !(Reflex.agrees(other, to: q) || Reflex.match(other) == .yes) { return setHeardUnsure() }
+        // Went on talking right after a pause: one request, not two. Only while nothing has been done with the first half.
+        var text = s, also = other
+        if let l = lastSaid, Eyes.now - l.at < 6, state == .thinking, !usedHands, Reflex.match(s) == nil {
+            text = l.text + " " + s; also = (l.other.isEmpty ? l.text : l.other) + " " + (other.isEmpty ? s : other)
+            Log.write("joined"); stopRunner(); state = .idle; journal.dropLast("User")
+        }
+        lastSaid = (text, also, Eyes.now)
+        submit(text, heardAlso: Spoken.differ(text, also) ? also : "", spoken: true)
+    }
+    private var lastSaid: (text: String, other: String, at: Double)?
+    private func setHeardUnsure() { heard = "Was that a yes?"; Task { try? await Task.sleep(for: .seconds(2)); if heard == "Was that a yes?" { heard = "" } } }
+
+    /// People, apps and places from the user's own notes, recent requests and what is open right now.
+    private func namesToHear() -> [String] {
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName)
+        return Array((Spoken.names(in: [About.text()] + journal.entries.suffix(80).filter { $0.who != "did" }.map(\.text), limit: 70) + apps).prefix(100))
     }
 
     // MARK: The loop
@@ -426,7 +454,7 @@ final class Agent: ObservableObject {
         var message = first, results = unreported, asked = t0, stalls = 0, lastSignature = "", failures = 0
         unreported = []
         do {
-            guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { throw Oops("Paraglide needs Screen Recording and Accessibility. Right-click its Dock icon > Permissions.") }
+            guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { needsSetup(); throw Oops("Finish setup first, then ask again.") }
             try await eyes.start()
             for n in 1...150 {
                 try Task.checkCancellation()

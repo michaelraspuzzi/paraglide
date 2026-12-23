@@ -23,6 +23,11 @@ final class Page: NSObject, NSApplicationDelegate, WKScriptMessageHandler, NSTex
         function where(){return [...document.querySelectorAll('button')].map(b=>{const r=b.getBoundingClientRect();return b.id+':'+(r.x+r.width/2)+','+(r.y+r.height/2)}).join(' ')}</script>
         """, baseURL: URL(string: "http://localhost/"))
         NSApp.setActivationPolicy(.regular); win.level = .floating; win.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        // A person at the Mac: say so, and the test stops before it types into their work.
+        let hands: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .keyDown]
+        func person(_ e: NSEvent) { if e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == 0 { say("PERSON") } }
+        NSEvent.addGlobalMonitorForEvents(matching: hands) { person($0) }; NSEvent.addLocalMonitorForEvents(matching: hands) { person($0); return $0 }
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.say("PERSON") }
         Thread.detachNewThread { while let l = readLine() { DispatchQueue.main.async { self.order(l) } }; exit(0) }
     }
     func order(_ l: String) {

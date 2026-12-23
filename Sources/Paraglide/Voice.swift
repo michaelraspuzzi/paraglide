@@ -1,68 +1,99 @@
 @preconcurrency import AVFoundation
 @preconcurrency import Speech
+import ParaglideCore
 
-/// On-device speech to text (Apple SpeechAnalyzer). Audio never leaves the Mac; Claude gets the words.
+/// On-device speech to text. Audio never leaves the Mac; Claude gets the words.
+///
+/// Two of Apple's recognizers listen to the same sound. One is good with everyday words, the other can be told which
+/// names to expect. Where they disagree, Claude gets both and settles it with what it knows and sees.
 @MainActor
 final class Voice {
     var onPartial: ((String) -> Void)?
-    var onFinal: ((String) -> Void)?
+    /// What was said, and what the second recognizer made of it.
+    var onFinal: ((String, String) -> Void)?
     var onProblem: ((String) -> Void)?
     var onLevel: ((Double) -> Void)?
+    /// Names to listen for: people, apps, places.
+    var names: () -> [String] = { [] }
     private(set) var listening = false
     var handsFree = false
     private let engine = AVAudioEngine(), feed = Feed()
-    private var analyzer: SpeechAnalyzer?, format: AVAudioFormat?, results: Task<Void, Never>?, silence: Task<Void, Never>?
-    private var done = "", live = ""
-    private var ready: Task<Bool, Never>?
-    var text: String { (done + " " + live).trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var analyzer: SpeechAnalyzer?, results: [Task<Void, Never>] = [], ear: Task<Void, Never>?
+    private var ready: Task<Bool, Never>?, build = 0
+    private struct Heard { var done = "", live = ""; var text: String { (done + " " + live).trimmingCharacters(in: .whitespacesAndNewlines) }
+        mutating func add(_ s: String, final: Bool) { if final { done = (done + " " + s).trimmingCharacters(in: .whitespaces); live = "" } else { live = s } } }
+    private var main = Heard(), second = Heard()
+    /// When there was last a voice, by loudness, and when the words last changed.
+    private var voiceAt = 0.0, wordsAt = 0.0, floor = 0.25
+    private var now: Double { ProcessInfo.processInfo.systemUptime }
 
-    /// Loads the model ahead of time so the first word is not lost.
-    func prepare() { if ready == nil { ready = Task { await self.build() } } }
+    /// Loads the models ahead of time so the first word is not lost.
+    func prepare() { if ready == nil { ready = Task { await self.make() } } }
 
-    private func build() async -> Bool {
+    private func make() async -> Bool {
         do {
             var found = await SpeechTranscriber.supportedLocale(equivalentTo: .current)
             if found == nil { found = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) }
             guard let locale = found else { return false }
-            let t = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
-            if let r = try await AssetInventory.assetInstallationRequest(supporting: [t]) { try await r.downloadAndInstall() }
-            guard let f = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [t]) else { return false }
-            let a = SpeechAnalyzer(modules: [t], options: .init(priority: .userInitiated, modelRetention: .processLifetime))
-            try await a.prepareToAnalyze(in: f)
+            let a = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
+            // The second opinion is a bonus: without it, voice still works.
+            var b: DictationTranscriber? = await DictationTranscriber.supportedLocale(equivalentTo: locale).map { DictationTranscriber(locale: $0, preset: .progressiveShortDictation) }
+            if let r = try await AssetInventory.assetInstallationRequest(supporting: [a]) { try await r.downloadAndInstall() }
+            if let d = b { do { if let r = try await AssetInventory.assetInstallationRequest(supporting: [d]) { try await r.downloadAndInstall() } } catch { b = nil } }
+            let modules: [any SpeechModule] = b.map { [a, $0] } ?? [a]
+            guard let f = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else { return false }
+            let z = SpeechAnalyzer(modules: modules, options: .init(priority: .userInitiated, modelRetention: .processLifetime))
+            try await z.setContext(hints())
+            try await z.prepareToAnalyze(in: f)
             let (stream, cont) = AsyncStream<AnalyzerInput>.makeStream()
+            build += 1; let mine = build
+            results = [Task { [weak self] in
+                do { for try await r in a.results { guard let self, !Task.isCancelled, self.build == mine else { return }; self.take(String(r.text.characters), r.isFinal, second: false) } }
+                catch { if !Task.isCancelled { self?.onProblem?("Speech: \(error.localizedDescription)") } }
+            }]
+            if let b { results.append(Task { [weak self] in
+                do { for try await r in b.results { guard let self, !Task.isCancelled, self.build == mine else { return }; self.take(String(r.text.characters), r.isFinal, second: true) } } catch {}
+            }) }
+            try await z.start(inputSequence: stream)
+            analyzer = z
             feed.set(cont, f)
-            try await a.start(inputSequence: stream)
-            analyzer = a; format = f
-            results = Task { [weak self] in
-                do {
-                    for try await r in t.results {
-                        guard let self, !Task.isCancelled else { return }
-                        let s = String(r.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if r.isFinal { self.done = (self.done + " " + s).trimmingCharacters(in: .whitespaces); self.live = "" } else { self.live = s }
-                        if !self.text.isEmpty { self.onPartial?(self.text); if self.handsFree { self.endAfterSilence() } }
-                    }
-                } catch { if !Task.isCancelled { self?.onProblem?("Speech: \(error.localizedDescription)") } }
-            }
             return true
         } catch { onProblem?("Speech: \(error.localizedDescription)"); return false }
     }
 
+    private func hints() -> AnalysisContext { let c = AnalysisContext(); c.contextualStrings[.general] = names(); return c }
+
+    private func take(_ raw: String, _ final: Bool, second other: Bool) {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if other { second.add(s, final: final); return }
+        let before = main.text
+        main.add(s, final: final)
+        if main.text != before { wordsAt = now; if !main.text.isEmpty { onPartial?(main.text) } }
+    }
+
     func start(handsFree: Bool) async {
-        guard !listening else { self.handsFree = handsFree; return }
+        guard !listening else { self.handsFree = handsFree; if handsFree { listenForTheEnd() }; return }
         guard await AVCaptureDevice.requestAccess(for: .audio) else { onProblem?("Turn on Microphone for Paraglide in System Settings > Privacy & Security."); return }
         Log.write("mic", ["on": true])
-        listening = true; self.handsFree = handsFree; done = ""; live = ""
-        feed.open = true
+        open(handsFree)
         let node = engine.inputNode
         node.removeTap(onBus: 0)
         node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [feed, weak self] b, _ in
             feed.push(b)
-            let l = Self.loudness(b); DispatchQueue.main.async { MainActor.assumeIsolated { if self?.listening == true { self?.onLevel?(l) } } }
+            let l = Self.loudness(b); DispatchQueue.main.async { MainActor.assumeIsolated { self?.hear(l) } }
         }
         engine.prepare()
         do { try engine.start() } catch { listening = false; onProblem?("Microphone: \(error.localizedDescription)"); return }
         prepare()
-        if await ready?.value != true { stopMic(); onProblem?("Speech recognition isn't available for your language.") }
+        if await ready?.value != true { stopMic(); onProblem?("Speech recognition isn't available for your language."); return }
+        // The names on screen and in the log have changed since the models were loaded.
+        try? await analyzer?.setContext(hints())
+    }
+
+    private func open(_ hands: Bool) {
+        listening = true; handsFree = hands; main = Heard(); second = Heard(); feed.open = true
+        voiceAt = now; wordsAt = now; floor = 0.25
+        if hands { listenForTheEnd() }
     }
 
     /// -50 dB is quiet room, -14 dB is close speech.
@@ -72,57 +103,88 @@ final class Voice {
         return min(1, max(0, (10 * log10(Double(sum) / Double(b.frameLength) + 1e-9) + 50) / 36))
     }
 
-    private func endAfterSilence() {
-        silence?.cancel()
-        silence = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(750))
-            guard !Task.isCancelled, let self, self.listening else { return }
-            let said = self.text; self.done = ""; self.live = ""
-            await self.recycle()
-            if !said.isEmpty { self.onFinal?(said) }
+    /// The room's own noise is learned quickly when it is quiet and slowly when it is loud, so talking never counts as room.
+    private func hear(_ l: Double) {
+        guard listening else { return }
+        onLevel?(l)
+        floor += (l - floor) * (l < floor ? 0.25 : 0.004)
+        if l > floor + 0.14 { voiceAt = now }
+    }
+
+    /// Hands-free: a request ends with real quiet in the room, not with a gap in the recognizer's results.
+    private func listenForTheEnd() {
+        ear?.cancel()
+        ear = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, self.listening, self.handsFree, !Task.isCancelled else { return }
+                let t = self.main.text
+                guard !t.isEmpty else { continue }
+                let quiet = self.now - self.voiceAt, still = self.now - self.wordsAt, wait = Spoken.pause(after: t)
+                // In a noisy room the quiet never comes; then it goes by the words.
+                if (quiet > wait && still > 0.35) || still > wait + 1.8 { await self.endOfRequest() }
+            }
         }
+    }
+
+    private func endOfRequest() async {
+        await settle()
+        let said = main.text, other = second.text
+        main = Heard(); second = Heard(); wordsAt = now
+        await recycle()
+        if !said.isEmpty { onFinal?(said, other) }
+    }
+
+    /// Lets both recognizers finish the last word. A little silence at the end helps them close it.
+    private func settle() async {
+        guard let a = analyzer else { return }
+        feed.quiet(0.5); feed.finish()
+        await withTaskGroup(of: Void.self) { g in
+            g.addTask { try? await a.finalizeAndFinishThroughEndOfInput() }
+            g.addTask { try? await Task.sleep(for: .milliseconds(700)) }
+            await g.next(); g.cancelAll()
+        }
+        // The results travel on their own tasks.
+        try? await Task.sleep(for: .milliseconds(20))
     }
 
     /// Release of push to talk. `keep: false` throws the words away.
     func stop(keep: Bool = true) async {
         guard listening else { return }
-        stopMic(); silence?.cancel()
-        if keep, let analyzer {
-            // The last word is often still being worked on.
-            let a = analyzer
-            await withTaskGroup(of: Void.self) { g in
-                g.addTask { try? await a.finalizeAndFinishThroughEndOfInput() }
-                g.addTask { try? await Task.sleep(for: .milliseconds(450)) }
-                feed.finish()
-                await g.next(); g.cancelAll()
-            }
-        }
-        let said = text; done = ""; live = ""
+        ear?.cancel()
+        // Fingers let go before the last word is out.
+        if keep, !handsFree, engine.isRunning { try? await Task.sleep(for: .milliseconds(220)) }
+        stopMic()
+        if keep { await settle() }
+        let said = main.text, other = second.text; main = Heard(); second = Heard()
         await recycle()
-        if keep { onFinal?(said) }
+        if keep { onFinal?(said, other) }
     }
 
     private func stopMic() { Log.write("mic", ["on": false]); listening = false; onLevel?(0); feed.open = false; engine.inputNode.removeTap(onBus: 0); engine.stop() }
 
-    /// A fresh analyzer, so the tail of one sentence never shows up in the next.
+    /// Fresh recognizers, so the tail of one sentence never shows up in the next. What is said meanwhile is kept for them.
     private func recycle() async {
-        results?.cancel(); feed.finish()
+        build += 1
+        results.forEach { $0.cancel() }; results = []; feed.finish()
         if let a = analyzer { analyzer = nil; Task.detached { await a.cancelAndFinishNow() } }
-        ready = Task { await self.build() }
+        ready = Task { await self.make() }
         if listening { _ = await ready?.value }
     }
 
     /// For tests: a sound file in place of the microphone.
-    func transcribe(file: URL, deliver: Bool = false) async throws -> String {
+    func transcribe(file: URL, deliver: Bool = false, hands: Bool = false) async throws -> String {
         prepare(); guard await ready?.value == true else { throw Oops("speech unavailable") }
-        feed.open = true; listening = true; done = ""; live = ""
-        let f = try AVAudioFile(forReading: file)
+        try? await analyzer?.setContext(hints())
+        open(hands)
+        let f = try AVAudioFile(forReading: file), rate = f.processingFormat.sampleRate, t0 = now; var played = 0.0
         while f.framePosition < f.length {
-            let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 4096)!
-            try f.read(into: b); feed.push(b)
-            try await Task.sleep(for: .seconds(Double(b.frameLength) / f.processingFormat.sampleRate))
+            let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 1024)!
+            try f.read(into: b); feed.push(b); hear(Self.loudness(b)); played += Double(b.frameLength) / rate
+            let ahead = t0 + played - now; if ahead > 0 { try await Task.sleep(for: .seconds(ahead)) }
         }
-        var said = ""; let old = onFinal; onFinal = { said = $0; if deliver { old?($0) } }
+        if hands { listening = false; ear?.cancel(); feed.open = false; return "" }
+        var said = ""; let old = onFinal; onFinal = { said = $0 + ($1.isEmpty ? "" : " | " + $1); if deliver { old?($0, $1) } }
         await stop(); onFinal = old
         return said
     }
@@ -137,10 +199,17 @@ final class Voice {
             waiting.forEach(push)
         }
         func finish() { lock.withLock { cont?.finish(); cont = nil } }
+        func quiet(_ seconds: Double) {
+            lock.lock(); defer { lock.unlock() }
+            guard let cont, let target, let b = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(target.sampleRate * seconds)) else { return }
+            b.frameLength = b.frameCapacity
+            for m in UnsafeMutableAudioBufferListPointer(b.mutableAudioBufferList) { if let d = m.mData { memset(d, 0, Int(m.mDataByteSize)) } }
+            cont.yield(AnalyzerInput(buffer: b))
+        }
         func push(_ b: AVAudioPCMBuffer) {
             lock.lock(); defer { lock.unlock() }
             guard isOpen, b.frameLength > 0 else { return }
-            guard let cont, let target else { if early.count < 200, let c = b.copy() as? AVAudioPCMBuffer { early.append(c) }; return }
+            guard let cont, let target else { if early.count < 400, let c = b.copy() as? AVAudioPCMBuffer { early.append(c) }; return }
             if converter?.inputFormat != b.format { converter = AVAudioConverter(from: b.format, to: target); converter?.primeMethod = .none }
             guard let converter, let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(Double(b.frameLength) * target.sampleRate / b.format.sampleRate) + 32) else { return }
             var given = false
@@ -157,9 +226,11 @@ final class Voice {
 @MainActor
 final class Mouth {
     private let synth = AVSpeechSynthesizer()
+    /// The most natural English voice on this Mac. Better ones are free under System Settings > Accessibility > Spoken Content.
+    private static let best = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("en") && !$0.voiceTraits.contains(.isNoveltyVoice) }.max { ($0.quality.rawValue, $0.language == "en-US" ? 1 : 0) < ($1.quality.rawValue, $1.language == "en-US" ? 1 : 0) }.flatMap { $0.quality == .default ? nil : $0 }
     private(set) var last = ""
     var talking: Bool { synth.isSpeaking }
-    func say(_ s: String) { guard !s.isEmpty else { return }; last = s; let u = AVSpeechUtterance(string: s); u.rate = 0.54; synth.speak(u); quietAt = ProcessInfo.processInfo.systemUptime + Double(s.count) / 15 }
+    func say(_ s: String) { guard !s.isEmpty else { return }; last = s; let u = AVSpeechUtterance(string: s); u.rate = 0.52; u.voice = Self.best; synth.speak(u); quietAt = ProcessInfo.processInfo.systemUptime + Double(s.count) / 15 }
     /// Speaking now, or so recently that the recogniser is still catching up.
     var recently: Bool { if synth.isSpeaking { quietAt = ProcessInfo.processInfo.systemUptime }; return ProcessInfo.processInfo.systemUptime - quietAt < 1.8 }
     private var quietAt = -10.0

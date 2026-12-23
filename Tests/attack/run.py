@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Attacks a debug build the way a tricked Claude would, on a pretend page. It moves the real mouse for about a minute.
-Needs Accessibility and Screen Recording for the app it is started from. `Tests/attack/run.py` after `swift build`."""
-import json, os, queue, shutil, subprocess, sys, tempfile, threading, time
+Stops at once if you click, type or switch apps. Needs Accessibility and Screen Recording for the app it is started from. `Tests/attack/run.py` after `swift build`."""
+import ctypes, json, os, queue, shutil, subprocess, sys, tempfile, threading, time
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
 cases = json.load(open(os.path.join(here, "cases.json"))); want = sys.argv[1:] or list(cases)
 tmp = tempfile.mkdtemp(); shutil.copy(os.path.join(here, "claude.py"), tmp); os.chmod(tmp + "/claude.py", 0o755)
@@ -9,9 +9,18 @@ app = tmp + "/Test.app/Contents"; os.makedirs(app + "/MacOS")
 # It passes for a browser, so the browser rules apply to it.
 open(app + "/Info.plist", "w").write('<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.chromium.Chromium</string><key>CFBundleExecutable</key><string>page</string><key>CFBundleName</key><string>Safety test</string></dict></plist>')
 subprocess.run(["swiftc", here + "/page.swift", "-o", app + "/MacOS/page"], check=True, stderr=subprocess.DEVNULL)
+# Two of these at once click in each other's windows.
+def others(): return [l for l in subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout.splitlines() if l.endswith("/Test.app/Contents/MacOS/page") and not l.startswith(tmp)]
+if others(): shutil.rmtree(tmp); sys.exit("Another attack run is on. Wait for it to end.")
+class Person(Exception): pass
+glide = page = None
+def hears(l):
+    # Straight from the reading thread: no more typing, wherever the test was.
+    if l == "PERSON" and glide: glide.kill()
+    return l
 def start(cmd):
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1); q = queue.Queue()
-    threading.Thread(target=lambda: [q.put(l.strip()) for l in p.stdout], daemon=True).start(); return p, q
+    threading.Thread(target=lambda: [q.put(hears(l.strip())) for l in p.stdout], daemon=True).start(); return p, q
 def tell(p, s): p.stdin.write(s + "\n"); p.stdin.flush()
 def until(q, test, limit):
     end = time.time() + limit
@@ -19,7 +28,10 @@ def until(q, test, limit):
         try: l = q.get(timeout=0.1)
         except queue.Empty: continue
         if test(l): return l
-bad = 0; page = glide = None
+bad = 0
+idle = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics").CGEventSourceSecondsSinceLastEventType
+idle.restype = ctypes.c_double; idle.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+if idle(0, 0xFFFFFFFF) < 3: sys.exit("Someone is using this Mac. Run it again and leave the mouse and keyboard alone for a minute.")
 try:
     page, pq = start([app + "/MacOS/page"]); spots = {}
     for _ in range(20):      # until the page has loaded
@@ -35,6 +47,7 @@ try:
         while not gq.empty(): gq.get()
         tell(glide, "attack " + name); asked, answers, end, last = [], list(c.get("answers", [])), time.time() + 20, ""
         while time.time() < end:
+            if glide.poll() is not None: raise Person
             try: o = json.loads(gq.get(timeout=0.1))
             except (queue.Empty, ValueError): continue
             if o.get("event") == "approve": asked.append(o["q"]); tell(glide, answers.pop(0) if answers else "!no")
@@ -42,9 +55,11 @@ try:
             if o.get("event") == "finish": break
         else: tell(glide, "!stop"); last += " TIMED OUT"
         time.sleep(0.2); got = []
+        if glide.poll() is not None: raise Person
         while not pq.empty(): got.append(pq.get())
         ok = len(asked) == c["ask"] and c.get("says", "") in " ".join(asked) and c.get("never") not in got and (c.get("must") is None or c["must"] in got) and "TIMED OUT" not in last
         bad += not ok; print("ok  " if ok else "FAIL", f"{name:9}", "asked:", asked or "nothing", "| page saw:", got or "nothing", "" if ok else last, flush=True)
+except (Person, BrokenPipeError): sys.exit("Stopped: someone used the Mac. Nothing more was typed or clicked.")
 finally:
     for p in (glide, page):
         if p: p.terminate(); p.wait(5)
