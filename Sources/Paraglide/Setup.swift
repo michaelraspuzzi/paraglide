@@ -236,7 +236,7 @@ enum Probe {
     }
     @discardableResult static func run(_ path: String, _ args: [String], seconds: Double) -> String? {
         let p = Process(), out = Pipe(); p.executableURL = URL(fileURLWithPath: path); p.arguments = args; p.standardOutput = out; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
-        p.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("CLAUDE") && !$0.key.hasPrefix("ANTHROPIC") }.merging(["PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:\(NSHomeDirectory())/.local/bin"]) { $1 }
+        p.environment = Brain.environment; p.currentDirectoryURL = FileManager.default.temporaryDirectory
         guard (try? p.run()) != nil else { return nil }
         DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { if p.isRunning { p.terminate() } }
         let d = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
@@ -375,7 +375,7 @@ struct DragStrip: View {
     }
     var body: some View {
         HStack(spacing: 14) {
-            AppTile(enabled: drags, onDrop: onDrop).frame(width: 60, height: 60)
+            Color.clear.frame(width: 60, height: 60) // the icon, drawn by the tile on top
             VStack(alignment: .leading, spacing: 3) {
                 Text(words.0).font(.system(size: 14.5, weight: .semibold))
                 Text(words.1).font(.system(size: 12)).opacity(0.6).fixedSize(horizontal: false, vertical: true)
@@ -392,36 +392,44 @@ struct DragStrip: View {
             }
         }
         .padding(.leading, 14).padding(.trailing, 18).foregroundStyle(.black.opacity(0.88)).frame(width: Self.size.width, height: Self.size.height).background { paper(22) }
+        .overlay { AppTile(enabled: drags, onDrop: onDrop) }
         .animation(.easeOut(duration: 0.2), value: setup.dropped).animation(.easeOut(duration: 0.2), value: setup.step).environment(\.colorScheme, .light)
     }
 }
 
 /// The app itself: what lands in the list is this very copy, so it is always the right one.
+/// Lies over the whole strip, so it can be picked up anywhere: icon, words or arrow.
 struct AppTile: NSViewRepresentable {
     let enabled: Bool, onDrop: () -> Void
     func makeNSView(context: Context) -> AppTileView { AppTileView() }
     func updateNSView(_ v: AppTileView, context: Context) { v.enabled = enabled; v.onDrop = onDrop }
 }
 final class AppTileView: NSView, NSDraggingSource {
-    var enabled = true, onDrop: () -> Void = {}
+    var enabled = true { didSet { if enabled != oldValue { window?.invalidateCursorRects(for: self) } } }
+    var onDrop: () -> Void = {}
     private var from: NSPoint?
+    private var lifted = false { didSet { needsDisplay = true } }
     private let picture = AppIcon.image(home: true) ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+    private var icon: NSRect { NSRect(x: 14, y: (bounds.height - 60) / 2, width: 60, height: 60) }
     override var mouseDownCanMoveWindow: Bool { false }
+    override func hitTest(_ p: NSPoint) -> NSView? { enabled ? super.hitTest(p) : nil }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
     override func resetCursorRects() { if enabled { addCursorRect(bounds, cursor: .openHand) } }
-    override func draw(_ r: NSRect) { picture.draw(in: bounds.insetBy(dx: -5, dy: -5)) }
+    override func draw(_ r: NSRect) { picture.draw(in: icon.insetBy(dx: -5, dy: -5), from: .zero, operation: .sourceOver, fraction: lifted ? 0.35 : 1) }
     override func mouseDown(with e: NSEvent) { from = e.locationInWindow; if enabled { NSCursor.closedHand.set() } }
     override func mouseUp(with e: NSEvent) { from = nil; window?.invalidateCursorRects(for: self) }
     override func mouseDragged(with e: NSEvent) {
         guard enabled, let f = from, hypot(e.locationInWindow.x - f.x, e.locationInWindow.y - f.y) > 3 else { return }
         from = nil
-        let i = NSDraggingItem(pasteboardWriter: Bundle.main.bundleURL as NSURL); i.setDraggingFrame(bounds, contents: picture)
+        // Picked up by the words or the arrow, the icon comes to the pointer.
+        let m = convert(f, from: nil), at = icon.contains(m) ? icon : NSRect(x: m.x - 30, y: m.y - 30, width: 60, height: 60)
+        let i = NSDraggingItem(pasteboardWriter: Bundle.main.bundleURL as NSURL); i.setDraggingFrame(at, contents: picture)
         beginDraggingSession(with: [i], event: e, source: self).animatesToStartingPositionsOnCancelOrFail = true
     }
     func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor c: NSDraggingContext) -> NSDragOperation { c == .outsideApplication ? [.copy, .link, .generic] : [] }
     func ignoreModifierKeys(for s: NSDraggingSession) -> Bool { true }
-    func draggingSession(_ s: NSDraggingSession, willBeginAt p: NSPoint) { alphaValue = 0.35; Log.write("setup", ["drag": true]) }
-    func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation o: NSDragOperation) { alphaValue = 1; Log.write("setup", ["drag": false, "took": Int(o.rawValue)]); if !o.isEmpty { onDrop() } }
+    func draggingSession(_ s: NSDraggingSession, willBeginAt p: NSPoint) { lifted = true; Log.write("setup", ["drag": true]) }
+    func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation o: NSDragOperation) { lifted = false; Log.write("setup", ["drag": false, "took": Int(o.rawValue)]); if !o.isEmpty { onDrop() } }
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .image }
     override func accessibilityLabel() -> String? { "Paraglide. Drag into the list in System Settings, or press the plus button under the list and choose Paraglide." }

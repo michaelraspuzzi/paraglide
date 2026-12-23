@@ -11,7 +11,7 @@ cp .build/release/Paraglide "$APP/Contents/MacOS/Paraglide"
 cat > "$APP/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>$ID</string><key>CFBundleName</key><string>Paraglide</string><key>CFBundleExecutable</key><string>Paraglide</string>
-<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.22</string><key>CFBundleVersion</key><string>22</string>
+<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.23</string><key>CFBundleVersion</key><string>23</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string><key>CFBundleIconFile</key><string>AppIcon</string><key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Paraglide listens while you hold Control-Space. Speech is turned into text on this Mac.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Turns what you say into text on this Mac.</string>

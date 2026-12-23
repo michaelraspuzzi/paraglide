@@ -19,7 +19,7 @@ Paraglide then takes you through setup, one thing at a time:
 <img src="docs/setup.png" width="840" alt="Three setup cards: let Claude click and type, talk to it if you like, let Claude see your screen">
 
 1. **Claude Code**, installed and logged in. Skipped if it already is.
-2. **Clicking and typing.** System Settings opens on the right list, with the Paraglide icon in a strip below it. Drag the icon into the list.
+2. **Clicking and typing.** System Settings opens on the right list, with a strip holding Paraglide below it. Drag the strip into the list, by any part of it.
 3. **The microphone**, if you want to talk to it.
 4. **Seeing the screen.** The same drag, then macOS restarts Paraglide and you are done.
 
@@ -60,7 +60,7 @@ Right-click the Dock icon for the model, spoken replies, plan usage, Clear histo
 - **Glider** (`Glider.swift`): the mark, the app icon and the dive, all drawn in code. `--sheet out.png` renders the icon and the dive frame by frame. After changing the icon, run `.build/release/Paraglide --iconset /tmp/AppIcon.iconset && iconutil -c icns /tmp/AppIcon.iconset -o Resources/AppIcon.icns`.
 - **Bar** (`Bar.swift`): Liquid Glass with a thin clear frost, because macOS darkens the glass when the window is not in front. Only the glass takes clicks; the space around it belongs to the app below.
 - **Voice** (`Voice.swift`, `Spoken.swift`): two of Apple's on-device recognizers hear the same sound. One is good with everyday words; the other is given the names in your About me, recent requests and open apps. Where they disagree, Claude gets both and settles it with what is on screen, in the same message as the request, so it costs no extra call. In hands-free, a request ends with real quiet, longer when the sentence sounds unfinished. Audio stays on the Mac. Claude has no live voice API (December 2026), and Claude Code's own `/voice` works only inside Claude Code.
-- **Setup** (`Setup.swift`): it never calls the two macOS pop-ups that stack up and hide behind windows. It opens the right list, keeps a strip with the draggable app under the Settings window, and moves on when macOS says yes. A running app keeps hearing "no" about the screen until it restarts, so a fresh copy of it is asked instead. If an update loses a permission, setup comes back for that one only.
+- **Setup** (`Setup.swift`): it never calls the two macOS pop-ups that stack up and hide behind windows. It opens the right list, keeps a strip with the draggable app under the Settings window, and moves on when macOS says yes. A running app keeps hearing "no" about the screen until it restarts, so a fresh copy of it is asked instead. If an update loses a permission, setup comes back for that one only. Nothing it starts looks into Documents, Desktop or Downloads, or macOS would ask about those too: Claude Code runs without skills (they can be links to there), and the installer keeps the app out of them.
 - **Signing** (`sign.sh`): macOS ties permissions to who signed an app, and without a certificate every build counts as a new app. The installer makes a certificate that stays in `~/Library/Application Support/Paraglide/signing`. macOS trusts it for nothing, and your keychains are not touched. Anything that can read that folder could sign an app that passes as Paraglide, so keep it private. Delete it and the next update makes a new one and asks for permissions again.
 - **Doctor** (`Doctor.swift`): see below.
 

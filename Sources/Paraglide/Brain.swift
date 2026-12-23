@@ -15,6 +15,12 @@ final class Brain {
     private var stderrTail = ""
     private let writer = DispatchQueue(label: "paraglide.brain.write")
 
+    /// Nothing from the shell the app may have been opened from, its folder above all.
+    /// If Claude Code looks into Documents or Downloads, macOS asks the user about Paraglide. That is also why skills are off: they can be links to there.
+    static let environment = ProcessInfo.processInfo.environment
+        .filter { k, _ in !k.hasPrefix("CLAUDE") && !k.hasPrefix("ANTHROPIC") && k != "PWD" && k != "OLDPWD" }
+        .merging(["PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:\(NSHomeDirectory())/.local/bin"]) { $1 }
+
     static func findClaude() -> String? {
         let home = NSHomeDirectory()
         return ["\(home)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude", "\(home)/.claude/local/claude", "\(home)/.bun/bin/claude"]
@@ -30,10 +36,9 @@ final class Brain {
         process.currentDirectoryURL = home
         process.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                              "--replay-user-messages", "--model", model, "--effort", "low", "--tools", "", "--strict-mcp-config",
-                             "--mcp-config", #"{"mcpServers":{}}"#, "--setting-sources", "", "--no-session-persistence", "--system-prompt", prompt]
-        var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("CLAUDE") && !$0.key.hasPrefix("ANTHROPIC") }
+                             "--mcp-config", #"{"mcpServers":{}}"#, "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--system-prompt", prompt]
+        var env = Self.environment
         env["MAX_THINKING_TOKENS"] = "0"
-        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:\(NSHomeDirectory())/.local/bin"
         process.environment = env
         process.standardInput = input; process.standardOutput = output; process.standardError = errors
         output.fileHandleForReading.readabilityHandler = { [weak self] h in

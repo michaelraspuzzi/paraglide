@@ -29,7 +29,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if fresh { permissions() } else { agent.start() }
         if let trouble { agent.setReply(trouble + " Right-click the Dock icon > Last problem to see what happened.") }
         if CommandLine.arguments.contains("--stdin") { readStdin() }
-        Log.write("launched", ["version": "0.22"])
+        Log.write("launched", ["version": "0.23"])
         // Opened by hand: show it is here.
         if !Log.echo, !fresh { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in Dock.giveBack { self?.bar.open() } } }
     }
