@@ -18,8 +18,28 @@ SDK=$(xcrun --show-sdk-version 2>/dev/null || echo 0)
 HERE=${${(%):-%x}:A:h}
 if [[ ! -f $HERE/Package.swift || ! -f $HERE/sign.sh ]]; then
   HERE=$HOME/.paraglide
-  if [[ -d $HERE/.git ]]; then say "Getting the newest version"; git -C "$HERE" pull -q --ff-only
-  else say "Getting Paraglide"; git clone -q --depth 1 https://github.com/michaelraspuzzi/paraglide.git "$HERE"; fi
+  # Git waits for a silent connection forever. This says so after 15 seconds, and gives up once nothing has arrived for a minute.
+  halt() { local c; for c in $(pgrep -P $1); do halt $c; done; kill $1 2>/dev/null || true }      # with its helpers, or it waits for them
+  get() {
+    git "$@" & local p=$! limit=$(( SECONDS + 60 )) note=$(( SECONDS + 15 )) had= has=
+    while kill -0 $p 2>/dev/null; do
+      (( note && SECONDS >= note )) && { say "GitHub is slow to answer. Still trying"; note=0 }
+      has=$(du -sk ${NEW:-$HERE/.git} 2>/dev/null); [[ $has == $had ]] || { had=$has; limit=$(( SECONDS + 60 )) }
+      (( SECONDS >= limit )) && { halt $p; break }
+      sleep 0.5
+    done
+    wait $p
+  }
+  slow="If GitHub is slow or not answering, check your connection. Then run this again."
+  if git -C "$HERE" rev-parse -q --verify HEAD >/dev/null 2>&1; then say "Getting the newest version"; get -C "$HERE" pull -q --ff-only || stop "Could not get the newest version. $slow"
+  else
+    say "Getting Paraglide"
+    # Put in place only once it is all there: half a download would break the next try.
+    NEW=$(mktemp -d "$HERE.XXXXXX"); trap 'rm -rf "$NEW"' EXIT
+    get clone -q --depth 1 https://github.com/michaelraspuzzi/paraglide.git "$NEW/it" || { rm -rf "$NEW"; stop "Could not get Paraglide. $slow" }
+    [[ ! -e $HERE ]] || mv "$HERE" "$HERE.unfinished.$(date +%s)"
+    mv "$NEW/it" "$HERE"; rm -rf "$NEW"
+  fi
 fi
 cd "$HERE"
 
